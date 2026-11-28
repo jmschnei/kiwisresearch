@@ -58,6 +58,56 @@ def identical_variants(metrics: dict) -> list[str]:
     return [kind.upper() for kind, _ in compared]
 
 
+_PROPOSED = {"proposed", "ours", "our"}
+_NOT_A_BASELINE = {"ablation", "ablated", "variant"}
+
+
+def hypothesis_outcome(metrics: dict) -> dict | None:
+    """Whether the proposed method beat the baseline(s), from metric names such as ``test_mae_proposed`` /
+    ``test_mae_baseline``: {"verdict": "supported" | "not_supported" | "mixed" | "inconclusive", "detail": "..."}.
+    Per metric kind the best proposed value is compared with the best baseline value. None when the names do not
+    say which value is the proposed method's."""
+    import math
+    per_kind = []
+    for (kind, lower), values in _metric_groups(metrics).items():
+        tokens = {n: set(re.split(r"[^a-z0-9]+", n.lower())) for n in values}
+        proposed = [v for n, v in values.items() if tokens[n] & _PROPOSED]
+        baselines = [v for n, v in values.items() if not tokens[n] & (_PROPOSED | _NOT_A_BASELINE)]
+        if not proposed or not baselines:
+            continue
+        best = min if lower else max
+        p, b = best(proposed), best(baselines)
+        if math.isclose(p, b, rel_tol=1e-9, abs_tol=1e-12):
+            outcome = "tie"
+        else:
+            outcome = "better" if (p < b) == lower else "worse"
+        per_kind.append((outcome, f"{kind.upper()} proposed {p:.4g} vs. best baseline {b:.4g}, "
+                                  f"{'lower' if lower else 'higher'} is better"))
+    if not per_kind:
+        return None
+    outcomes = {o for o, _ in per_kind}
+    verdict = ("supported" if outcomes == {"better"} else "not_supported" if outcomes <= {"worse", "tie"} and "worse" in outcomes
+               else "inconclusive" if outcomes == {"tie"} else "mixed")
+    return {"verdict": verdict, "detail": "; ".join(d for _, d in per_kind)}
+
+
+def hypothesis_verdict_note(metrics: dict) -> str:
+    """Mandatory statement about the hypothesis for the writer and the reviewer (empty when it cannot be computed)."""
+    outcome = hypothesis_outcome(metrics)
+    if not outcome:
+        return ""
+    text = {
+        "supported": "The results SUPPORT the hypothesis on every compared metric.",
+        "not_supported": "The results do NOT support the hypothesis: the proposed method is not better than the baseline.",
+        "mixed": "The results support the hypothesis only PARTIALLY: better on some metrics, not on others.",
+        "inconclusive": "The results are INCONCLUSIVE: the proposed method and the baseline performed the same.",
+    }[outcome["verdict"]]
+    rule = "" if outcome["verdict"] == "supported" else (
+        " Never write that the results show, confirm or demonstrate the hypothesis: present it as the hypothesis that "
+        "was tested, then state this verdict (in the abstract too).")
+    return f"HYPOTHESIS VERDICT (computed from the metrics; mandatory): {text} ({outcome['detail']}).{rule}"
+
+
 def metric_ranking(metrics: dict) -> str:
     """Per metric kind, the results ordered best-first, computed here so no model has to compare numbers."""
     groups = _metric_groups(metrics)

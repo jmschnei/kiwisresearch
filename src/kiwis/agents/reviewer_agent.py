@@ -173,12 +173,14 @@ Provide a thorough, rigorous review covering ALL criteria. Be specific about wha
     @staticmethod
     def _facts(context: AgentContext) -> str:
         """What the experiment really did, so the review can catch a paper that contradicts it."""
-        from .data_analyst_agent import data_source_note, has_results, metric_ranking
+        from .data_analyst_agent import data_source_note, has_results, hypothesis_verdict_note, metric_ranking
         results = context.execution_results
         if not has_results(results):
             facts = "The experiment produced NO results."
         else:
-            facts = data_source_note(results) + "\n" + metric_ranking(results.get("metrics") or {})
+            metrics = results.get("metrics") or {}
+            facts = "\n".join(filter(None, (data_source_note(results), metric_ranking(metrics),
+                                            hypothesis_verdict_note(metrics))))
         return ("=== GROUND TRUTH (from the experiment run, not from the paper) ===\n" + facts.strip() + "\n"
                 "Compare the paper against it. Any dataset, number, table, comparison or \"outperforms\" claim that the "
                 "ground truth does not support is fabricated: report it as a weakness with severity \"fatal\" and "
