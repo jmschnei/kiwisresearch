@@ -259,11 +259,17 @@ Optionally include Python visualization code that reads results.json."""
         # Extract visualization code
         viz_code_match = re.search(r'```(?:python)?\s*\n(.*?)```', response_text, re.DOTALL)
         
+        # comparisons whose own quoted numbers say the opposite are rewritten from those numbers
+        from .comparison_check import check_conclusions
+        conclusions = data.get("conclusions", [])
+        conclusions, corrected = check_conclusions(conclusions if isinstance(conclusions, list) else [conclusions])
+
         analysis_output = {
             "results_available": True,
             "analysis_raw": response_text,
             "statistical_summary": data.get("statistical_summary", {}),
-            "conclusions": data.get("conclusions", []),
+            "conclusions": conclusions,
+            "corrected_conclusions": corrected,
             "limitations": data.get("limitations", []),
             "recommendations": data.get("recommendations", []),
             "visualization_code": viz_code_match.group(1) if viz_code_match else None,
