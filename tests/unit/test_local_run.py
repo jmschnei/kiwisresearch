@@ -581,3 +581,36 @@ def test_online_engineer_asks_once_for_real_data():
     llm, sandbox = _Coder(), Net()
     asyncio.run(EngineerAgent(llm_provider=llm, model_config=ModelConfig(model_name="m"), sandbox=sandbox).execute(PipelineState(research_topic="t")))
     assert sandbox.runs == 2 and "real public dataset" in llm.prompts[1]  # one nudge, then synthetic is accepted
+
+
+def test_identical_variants_detection():
+    from kiwis.agents.data_analyst_agent import identical_variants, metric_ranking
+    same = {"test_mae_proposed": 0.6087, "test_mae_baseline": 0.6087, "test_acc_proposed": 0.92, "test_acc_baseline": 0.92}
+    assert identical_variants(same) == ["MAE", "ACC"]
+    assert "neither supports nor refutes" in metric_ranking(same)
+    # one metric tied but another differs: a real result, not a void comparison
+    assert identical_variants({**same, "test_acc_baseline": 0.90}) == []
+    assert identical_variants({"mae": 0.5}) == [] and identical_variants({}) == []
+    assert "neither supports" not in metric_ranking({"mae_a": 0.4, "mae_b": 0.5})
+
+
+def test_engineer_asks_once_when_all_methods_are_identical():
+    from kiwis.agents.engineer_agent import EngineerAgent
+    from kiwis.execution.sandbox import ExecutionResult, ExecutionStatus
+    from kiwis.orchestrator.pipeline import PipelineState
+
+    class Same:
+        network_enabled = False
+
+        def __init__(self):
+            self.runs = 0
+
+        async def execute_python(self, code, filename="experiment.py"):
+            self.runs += 1
+            return ExecutionResult(status=ExecutionStatus.SUCCESS,
+                                   stdout='RESULTS_JSON: {"mae_proposed": 0.61, "mae_baseline": 0.61}')
+
+    llm, sandbox, state = _Coder(), Same(), PipelineState(research_topic="t")
+    asyncio.run(EngineerAgent(llm_provider=llm, model_config=ModelConfig(model_name="m"), sandbox=sandbox).execute(state))
+    assert sandbox.runs == 2 and "exactly the same result" in llm.prompts[1]  # one request, then the tie is accepted
+    assert state.execution_results["metrics"] == {"mae_proposed": 0.61, "mae_baseline": 0.61}

@@ -34,13 +34,33 @@ def _metric_kind(name: str) -> tuple[str, bool] | None:
     return None
 
 
-def metric_ranking(metrics: dict) -> str:
-    """Per metric kind, the results ordered best-first, computed here so no model has to compare numbers."""
+def _metric_groups(metrics: dict) -> dict[tuple[str, bool], dict[str, float]]:
+    """Metrics grouped by kind: {("mae", True): {"test_mae_proposed": 0.4, "test_mae_baseline": 0.5}, ...}."""
     groups: dict[tuple[str, bool], dict[str, float]] = {}
     for name, value in (metrics or {}).items():
         kind = _metric_kind(name)
-        if kind and isinstance(value, (int, float)):
+        if kind and isinstance(value, (int, float)) and not isinstance(value, bool):
             groups.setdefault(kind, {})[name] = float(value)
+    return groups
+
+
+def identical_variants(metrics: dict) -> list[str]:
+    """The metric kinds compared, when EVERY compared kind gives all methods exactly the same value (e.g. proposed,
+    baseline and ablation all MAE 0.6087): the methods were not really different. [] otherwise."""
+    import math
+    compared = {kind: values for kind, values in _metric_groups(metrics).items() if len(values) >= 2}
+    if not compared:
+        return []
+    for values in compared.values():
+        first = next(iter(values.values()))
+        if not all(math.isclose(v, first, rel_tol=1e-9, abs_tol=1e-12) for v in values.values()):
+            return []
+    return [kind.upper() for kind, _ in compared]
+
+
+def metric_ranking(metrics: dict) -> str:
+    """Per metric kind, the results ordered best-first, computed here so no model has to compare numbers."""
+    groups = _metric_groups(metrics)
     lines = []
     for (kind, lower), values in groups.items():
         if len(values) < 2:
@@ -53,7 +73,13 @@ def metric_ranking(metrics: dict) -> str:
         verdict = f"best: {best[0]}" if len(best) == 1 else "tie between " + ", ".join(best)
         lines.append(f"- {kind.upper()} ({'lower' if lower else 'higher'} is better), best first: "
                      + " ".join(parts) + f"  -> {verdict}")
-    return ("Ranking computed from the metrics (authoritative; do not contradict it):\n" + "\n".join(lines)) if lines else ""
+    if not lines:
+        return ""
+    text = "Ranking computed from the metrics (authoritative; do not contradict it):\n" + "\n".join(lines)
+    if identical_variants(metrics):
+        text += ("\nAll methods produced exactly the same values: the experiment did not distinguish them, so it "
+                 "neither supports nor refutes the hypothesis. Say so; do not claim any method is better.")
+    return text
 
 
 def data_source_note(results: dict) -> str:

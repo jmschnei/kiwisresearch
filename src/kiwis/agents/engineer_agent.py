@@ -96,6 +96,7 @@ nothing else."""
         self.state = AgentState.RUNNING
         self._bug_count = 0
         self._asked_for_real_data = False
+        self._asked_for_distinct_methods = False
         plan = context.experiment_plan or {}
         metrics = [m.get("name") if isinstance(m, dict) else str(m) for m in (plan.get("metrics") or [])]
 
@@ -233,7 +234,26 @@ split, print the metrics and the RESULTS_JSON line, and save at least one PNG fi
             return ("The script ran on synthetic data, but internet access IS available. Use a real public dataset: the "
                     "one in the plan or the closest public equivalent for this hypothesis (keep the synthetic fallback "
                     "only for a failed download).")
-        return None
+        return self._identical_problem(result)
+
+    def _identical_problem(self, result) -> str | None:
+        """Once: every method got exactly the same metrics, so the comparison is void (a real tie on every metric is
+        very unlikely; usually the variant setting is ignored or the same predictions are reused)."""
+        from .data_analyst_agent import identical_variants
+        if self._asked_for_distinct_methods:
+            return None
+        metrics = self._extract_metrics(result.stdout)
+        kinds = identical_variants(metrics)
+        if not kinds:
+            return None
+        self._asked_for_distinct_methods = True
+        shown = ", ".join(f"{k} = {v:.6g}" for k, v in list(metrics.items())[:8])
+        return (f"The script ran, but every method got exactly the same result on every metric ({', '.join(kinds)}: "
+                f"{shown}). The proposed method, the baseline(s) and any variants are effectively the same computation. "
+                "Typical causes: the option that distinguishes the methods is never used, the same model object or the "
+                "same predictions are reused for all of them, or the step that differs is skipped. Make each method "
+                "really implement what the hypothesis compares, and report only metrics that fit the task (e.g. no "
+                "accuracy for a continuous regression target).")
 
     async def _debug_and_fix(self, code: str, result, problem: str = "") -> str | None:
         """Ask for a corrected script given the problem; None if the model returns no code."""
@@ -250,7 +270,7 @@ split, print the metrics and the RESULTS_JSON line, and save at least one PNG fi
                         "`from sklearn.ensemble import RandomForestRegressor, RandomForestClassifier` (baselines).")
         limits = ("internet is available, but if a download keeps failing (HTTP 404, DNS, timeout) switch to another "
                   "public source or fall back to synthetic data" if self.network else "no network, no downloads")
-        debug_prompt = f"""The experiment script failed.
+        debug_prompt = f"""The experiment script has a problem that must be fixed.
 
 ```python
 {code}
