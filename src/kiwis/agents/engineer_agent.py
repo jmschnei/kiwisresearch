@@ -37,7 +37,10 @@ The script runs in a sandbox with these hard limits:
 Script requirements:
 - Compare the proposed method against at least one baseline on the same data split; set random seeds.
 - Print one line `DATA_SOURCE: <dataset name and URL, or "synthetic">` describing the data actually used.
-- Print each final metric on its own line as `name: value` (for example `test_mae_proposed: 0.4123`).
+- Print each final metric on its own line as `name: value` (for example `test_mae_proposed: 0.4123`), named
+  `<split>_<metric>_<method>` where <method> is `proposed` for the method of the hypothesis, `baseline` for the
+  baseline (`baseline_<short name>` if there are several, e.g. `test_mae_baseline_rf`) and `ablation_<short name>`
+  for ablations. Report every method you train, including baselines that beat the proposed one.
 - At the end print exactly one line `RESULTS_JSON: {...}` with all final metrics as a flat JSON object.
 - Save figures as PNG files in the current directory (use matplotlib.use("Agg")) and results to results.json.
 - Never invent numbers: every reported value must be computed by the script.

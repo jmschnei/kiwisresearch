@@ -62,15 +62,41 @@ _PROPOSED = {"proposed", "ours", "our"}
 _NOT_A_BASELINE = {"ablation", "ablated", "variant"}
 
 
-def hypothesis_outcome(metrics: dict) -> dict | None:
+_SPLITS = {"test", "val", "valid", "validation", "train", "training", "dev", "final", "mean", "avg", "score", "set"}
+_HYP_STOP = {"with", "without", "than", "that", "those", "using", "based", "model", "models", "method", "methods",
+             "network", "networks", "neural", "graph", "learning", "prediction", "predicting", "performance"}
+
+
+def _method_label(name: str, kind: str) -> set[str]:
+    """The tokens of a metric name that name the method: ``test_mse_attention`` -> {"attention"}."""
+    return {t for t in re.split(r"[^a-z0-9]+", name.lower()) if t and t != kind and t not in _SPLITS}
+
+
+def _proposed_by_hypothesis(names: list[str], kind: str, hypothesis: str) -> set[str]:
+    """Metric names whose method label appears in the hypothesis, if exactly one method does (``attention`` in
+    "GNNs with attention outperform ..."; ``rf`` does not). Empty when none or several methods match."""
+    words = {w[:5] for w in re.findall(r"[a-z][a-z0-9\-]{2,}", (hypothesis or "").lower()) if w not in _HYP_STOP}
+    matching = {}
+    for n in names:
+        label = _method_label(n, kind)
+        if label and any(t[:5] in words for t in label if len(t) >= 3):
+            matching.setdefault(frozenset(label), set()).add(n)
+    return next(iter(matching.values())) if len(matching) == 1 else set()
+
+
+def hypothesis_outcome(metrics: dict, hypothesis: str = "") -> dict | None:
     """Whether the proposed method beat the baseline(s), from metric names such as ``test_mae_proposed`` /
     ``test_mae_baseline``: {"verdict": "supported" | "not_supported" | "mixed" | "inconclusive", "detail": "..."}.
-    Per metric kind the best proposed value is compared with the best baseline value. None when the names do not
-    say which value is the proposed method's."""
+    Per metric kind the best proposed value is compared with the best baseline value. Without a ``proposed`` name,
+    the method named in the ``hypothesis`` is taken as the proposed one when exactly one method matches. None when
+    it cannot be told which value is the proposed method's."""
     import math
     per_kind = []
     for (kind, lower), values in _metric_groups(metrics).items():
         tokens = {n: set(re.split(r"[^a-z0-9]+", n.lower())) for n in values}
+        if not any(tokens[n] & _PROPOSED for n in values):
+            for n in _proposed_by_hypothesis(list(values), kind, hypothesis):
+                tokens[n] = tokens[n] | {"proposed"}
         proposed = [v for n, v in values.items() if tokens[n] & _PROPOSED]
         baselines = [v for n, v in values.items() if not tokens[n] & (_PROPOSED | _NOT_A_BASELINE)]
         if not proposed or not baselines:
@@ -91,9 +117,9 @@ def hypothesis_outcome(metrics: dict) -> dict | None:
     return {"verdict": verdict, "detail": "; ".join(d for _, d in per_kind)}
 
 
-def hypothesis_verdict_note(metrics: dict) -> str:
+def hypothesis_verdict_note(metrics: dict, hypothesis: str = "") -> str:
     """Mandatory statement about the hypothesis for the writer and the reviewer (empty when it cannot be computed)."""
-    outcome = hypothesis_outcome(metrics)
+    outcome = hypothesis_outcome(metrics, hypothesis)
     if not outcome:
         return ""
     text = {
@@ -224,7 +250,7 @@ Respond in structured format when providing analysis:
         metrics = results.get("metrics") or {}
         stdout_tail = "\n".join((results.get("stdout") or "").splitlines()[-50:])  # final metrics are printed last
         data_summary = (f"Final metrics (parsed from the run):\n{json.dumps(metrics, indent=2)}\n\n" if metrics else "")
-        ranking = metric_ranking(metrics)
+        ranking = "\n".join(filter(None, (metric_ranking(metrics), hypothesis_verdict_note(metrics, context.hypothesis))))
         if ranking:
             data_summary = ranking + "\n\n" + data_summary
         data_summary += f"Last lines of the experiment output:\n{stdout_tail}"

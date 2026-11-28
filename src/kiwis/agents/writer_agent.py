@@ -277,7 +277,7 @@ Ensure the narrative is coherent and compelling.
         from .data_analyst_agent import has_results, hypothesis_outcome
         if not has_results(context.execution_results):
             return fix_hypothesis_claims(paper_data, context.hypothesis, "untested")
-        outcome = hypothesis_outcome(context.execution_results.get("metrics") or {})
+        outcome = hypothesis_outcome(context.execution_results.get("metrics") or {}, context.hypothesis)
         if not outcome:
             return []
         return fix_hypothesis_claims(paper_data, context.hypothesis, outcome["verdict"], outcome["detail"])
@@ -296,7 +296,7 @@ Ensure the narrative is coherent and compelling.
         metrics = results.get("metrics") or {}
         return (f"Execution Results (status: {results.get('status')}; these are the ONLY numbers you may report):\n"
                 f"{json.dumps(metrics, indent=2) if metrics else (results.get('stdout') or '')[-2000:]}\n"
-                f"{metric_ranking(metrics)}\n{hypothesis_verdict_note(metrics)}\n\n"
+                f"{metric_ranking(metrics)}\n{hypothesis_verdict_note(metrics, context.hypothesis)}\n\n"
                 f"Analysis and Conclusions:\n{json.dumps(analysis.get('conclusions', []), indent=2, default=str)[:1000]}\n"
                 f"Limitations:\n{json.dumps(analysis.get('limitations', []), indent=2, default=str)[:600]}\n"
                 f"{data_source_note(results)}")
