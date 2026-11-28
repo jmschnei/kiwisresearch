@@ -297,7 +297,8 @@ def test_extract_code(reply, expected):
 def test_metrics_prefer_results_json():
     from kiwis.agents.engineer_agent import EngineerAgent
     out = "epoch 1\ntest_mae_proposed: 0.9\ntest_mae_proposed: 0.41\nbaseline mae = 0.5\nRESULTS_JSON: {\"mae\": 0.41, \"ok\": true}\n"
-    assert EngineerAgent._extract_metrics(out) == {"mae": 0.41}
+    # the printed baseline left out of RESULTS_JSON is added; the printed duplicate of "mae" is not
+    assert EngineerAgent._extract_metrics(out) == {"mae": 0.41, "baseline_mae": 0.5}
     assert EngineerAgent._extract_metrics(out.replace("RESULTS_JSON", "x")) == {"test_mae_proposed": 0.41, "baseline_mae": 0.5}
     assert EngineerAgent._extract_metrics("RESULTS_JSON: {'mae_rf': 0.03, 'n': 2}") == {"mae_rf": 0.03, "n": 2.0}
 
@@ -614,3 +615,31 @@ def test_engineer_asks_once_when_all_methods_are_identical():
     asyncio.run(EngineerAgent(llm_provider=llm, model_config=ModelConfig(model_name="m"), sandbox=sandbox).execute(state))
     assert sandbox.runs == 2 and "exactly the same result" in llm.prompts[1]  # one request, then the tie is accepted
     assert state.execution_results["metrics"] == {"mae_proposed": 0.61, "mae_baseline": 0.61}
+
+
+def test_printed_results_left_out_of_results_json_are_kept():
+    """A real run printed a Random Forest that beat the proposed method but left it out of RESULTS_JSON."""
+    from kiwis.agents.data_analyst_agent import hypothesis_outcome
+    from kiwis.agents.engineer_agent import EngineerAgent
+    out = ("Proposed MAE: 0.4870\nBaseline (Linear Regression) MAE: 0.6465\nBaseline (Random Forest) MAE: 0.4865\n"
+           "epoch 3 loss: 0.9\n"
+           "RESULTS_JSON: {'test_mae_proposed': 0.4870088873468792, 'test_mae_baseline': np.float64(0.6465421518113129)}")
+    metrics = EngineerAgent._extract_metrics(out)
+    assert metrics == {"test_mae_proposed": 0.4870088873468792, "test_mae_baseline": 0.6465421518113129,
+                       "Baseline_Random_Forest_MAE": 0.4865}  # duplicates and other kinds (loss) are not added
+    assert hypothesis_outcome(metrics)["verdict"] == "not_supported"
+
+
+def test_data_source_identified_from_printed_columns():
+    from kiwis.agents.engineer_agent import EngineerAgent
+    from kiwis.execution.dataset_discovery import DatasetCandidate
+    engineer = EngineerAgent()
+    engineer._candidates = [
+        DatasetCandidate(source="huggingface", name="lab/esol (esol.csv)", load="", url="https://hf/esol.csv",
+                         columns=["smiles", "Compound ID", "measured log solubility"]),
+        DatasetCandidate(source="huggingface", name="lab/two", load="", url="https://hf/two.csv", columns=["SMILES", "label"])]
+    out = "Dataset shape: (1128, 3)\nColumns: ['smiles', 'Compound ID', 'measured log solubility']\nmae: 0.5"
+    assert engineer._data_sources(out)[0].startswith("lab/esol (esol.csv) https://hf/esol.csv (identified from")
+    assert engineer._data_sources("DATA_SOURCE: synthetic\n" + out) == ["synthetic"]  # the script's own line wins
+    assert engineer._data_sources("columns: smiles, label") == []  # two loose words are not evidence
+    assert engineer._data_sources("['SMILES', 'label']")[0].startswith("lab/two")  # exact list repr is

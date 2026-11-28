@@ -77,6 +77,7 @@ nothing else."""
         # async (plan, topic, hypothesis) -> [DatasetCandidate]; used only with internet access
         self._dataset_finder = dataset_finder
         self._datasets_block = ""
+        self._candidates: list = []  # verified DatasetCandidate objects of this run
 
     @property
     def network(self) -> bool:
@@ -97,6 +98,7 @@ nothing else."""
         self._bug_count = 0
         self._asked_for_real_data = False
         self._asked_for_distinct_methods = False
+        self._candidates = []
         plan = context.experiment_plan or {}
         metrics = [m.get("name") if isinstance(m, dict) else str(m) for m in (plan.get("metrics") or [])]
 
@@ -169,6 +171,7 @@ split, print the metrics and the RESULTS_JSON line, and save at least one PNG fi
         except Exception as exc:  # noqa: BLE001 - discovery is optional; the engineer still has the generic guidance
             logger.warning("dataset discovery failed: %s", exc)
             return ""
+        self._candidates = list(candidates)
         context.execution_results["dataset_candidates"] = [
             {"name": c.name, "source": c.source, "url": c.url, "rows": c.rows, "columns": len(c.columns)}
             for c in candidates]
@@ -207,22 +210,46 @@ split, print the metrics and the RESULTS_JSON line, and save at least one PNG fi
         results["debug_iterations"] = self._bug_count
         results["stdout"] = result.stdout[-5000:]
         results["network"] = self.network
-        sources = [line.split(":", 1)[1].strip() for line in (result.stdout or "").splitlines()
-                   if line.strip().startswith("DATA_SOURCE:") and line.split(":", 1)[1].strip()]
+        sources = self._data_sources(result.stdout)
         if sources:
-            results["data_sources"] = list(dict.fromkeys(sources))[:5]
+            results["data_sources"] = sources
         if not ok:
             results["stderr"] = (result.stderr or result.error_traceback or "")[-5000:]
         metrics = self._extract_metrics(result.stdout) if ok else {}
         if metrics:
             results["metrics"] = metrics
 
+    def _data_sources(self, stdout: str) -> list[str]:
+        """The script's ``DATA_SOURCE:`` lines; without any, the verified dataset whose columns the script printed."""
+        sources = [line.split(":", 1)[1].strip() for line in (stdout or "").splitlines()
+                   if line.strip().startswith("DATA_SOURCE:") and line.split(":", 1)[1].strip()]
+        if sources:
+            return list(dict.fromkeys(sources))[:5]
+        match = self._printed_candidate(stdout)
+        return [f"{match.name} {match.url} (identified from the printed column names; the script printed no "
+                f"DATA_SOURCE line)"] if match else []
+
+    def _printed_candidate(self, stdout: str):
+        """The verified candidate whose column names the script printed: the exact ``list(df.columns)`` repr, or (with
+        at least 3 columns) every column name quoted in the output. The candidate with most columns wins."""
+        stdout = stdout or ""
+        best = None
+        for c in self._candidates:
+            cols = [str(x) for x in c.columns]
+            if not cols:
+                continue
+            exact = repr(cols) in stdout
+            quoted = len(cols) >= 3 and all(f"'{x}'" in stdout or f'"{x}"' in stdout for x in cols)
+            if (exact or quoted) and (best is None or len(cols) > len(best.columns)):
+                best = c
+        return best
+
     def _problem(self, result) -> str | None:
         """What still has to be fixed: an error, or (with internet) a download that failed so the script fell back
         to synthetic data. None when the run is good."""
         if result.status.name != "SUCCESS":
             return result.stderr or result.error_traceback or f"Execution status: {result.status.name}"
-        sources = " ".join(l for l in (result.stdout or "").splitlines() if l.strip().startswith("DATA_SOURCE:"))
+        sources = " ".join(self._data_sources(result.stdout))
         if self.network and not self._asked_for_real_data and (not sources or "synthetic" in sources.lower()):
             self._asked_for_real_data = True  # once: some topics have no public dataset, then synthetic data is fine
             if _DOWNLOAD_ERROR.search(result.stdout or ""):
@@ -296,8 +323,52 @@ Return the COMPLETE corrected script in ONE fenced python code block."""
 
     @staticmethod
     def _extract_metrics(stdout: str) -> dict:
-        """Final metrics printed by the script: the ``RESULTS_JSON: {...}`` line if present (last one wins), else
-        every ``name: number`` / ``name = number`` line (a later value overwrites an earlier one, e.g. per epoch)."""
+        """Final metrics printed by the script: the ``RESULTS_JSON: {...}`` line if present (last one wins), plus
+        printed values it left out (see ``_add_printed``), else every ``name: number`` / ``name = number`` line (a
+        later value overwrites an earlier one, e.g. per epoch)."""
+        json_metrics = EngineerAgent._results_json(stdout)
+        if not json_metrics:
+            return EngineerAgent._printed_metrics(stdout)
+        return EngineerAgent._add_printed(json_metrics, EngineerAgent._printed_metrics(stdout, with_precision=True))
+
+    @staticmethod
+    def _add_printed(json_metrics: dict, printed: dict) -> dict:
+        """Scripts sometimes print a method's result but leave it out of RESULTS_JSON (e.g. a baseline that beats the
+        proposed method). Printed values of a metric kind that RESULTS_JSON reports are added, unless they repeat a
+        value it already has (``Proposed MAE: 0.4870`` next to ``test_mae_proposed: 0.48700888``)."""
+        from .data_analyst_agent import _metric_kind
+        merged = dict(json_metrics)
+        kinds: dict = {}
+        for name, value in json_metrics.items():
+            kinds.setdefault(_metric_kind(name), []).append(value)
+        for name, (value, decimals) in printed.items():
+            kind = _metric_kind(name)
+            if kind is None or kind not in kinds or name in merged:
+                continue
+            tolerance = 0.5 * 10 ** -decimals + 1e-12
+            if any(abs(value - v) <= tolerance for v in kinds[kind]):
+                continue
+            clean = re.sub(r"[\W_]+", "_", name).strip("_")  # "Baseline_(Random_Forest)_MAE" -> "Baseline_Random_Forest_MAE"
+            merged.setdefault(clean, value)
+            kinds[kind].append(value)
+        return merged
+
+    @staticmethod
+    def _printed_metrics(stdout: str, with_precision: bool = False):
+        """``name: number`` lines, the last value per name; with ``with_precision`` also the number of decimals."""
+        found: dict[str, tuple[float, int]] = {}
+        for name, value in _METRIC_LINE.findall(stdout or ""):
+            try:
+                number = float(value)
+            except ValueError:
+                continue
+            decimals = len(value.split(".")[1].split("e")[0].split("E")[0]) if "." in value else 0
+            found[name.strip().replace(" ", "_")] = (number, decimals)
+        return found if with_precision else {k: v for k, (v, _) in found.items()}
+
+    @staticmethod
+    def _results_json(stdout: str) -> dict:
+        """The flat numeric object of the last ``RESULTS_JSON:`` line ({} if none or unparsable)."""
         for line in reversed((stdout or "").splitlines()):
             if line.strip().startswith("RESULTS_JSON:"):
                 payload = line.split(":", 1)[1].strip()
@@ -315,13 +386,7 @@ Return the COMPLETE corrected script in ONE fenced python code block."""
                     if flat:
                         return flat
                 break
-        metrics: dict[str, float] = {}
-        for name, value in _METRIC_LINE.findall(stdout or ""):
-            try:
-                metrics[name.strip().replace(" ", "_")] = float(value)
-            except ValueError:
-                pass
-        return metrics
+        return {}
 
 
 _DOWNLOAD_ERROR = re.compile(r"HTTP Error \d{3}|URLError|HTTPError|Name or service not known|name resolution|"
