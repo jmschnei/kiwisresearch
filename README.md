@@ -257,7 +257,16 @@ Generated experiment code runs in one of two sandboxes (`sandbox.mode`):
 synthetic data or uses datasets bundled with scikit-learn. With `network_isolated: false` the engineer is told to download
 the real public dataset of the plan (direct CSV/ZIP URLs, `fetch_openml`, ...), cache it in `./data/` and print a
 `DATA_SOURCE:` line; the analyst and the writer only describe the data that line reports. Packages still cannot be
-installed. Be aware that model-written code then runs with internet access: in Docker it uses the default `bridge`
+installed.
+
+Before writing code, the engineer then searches for real datasets (`dataset_discovery: true`, default). It looks the
+plan's dataset names and the topic keywords up in the OpenML catalogue and in the Hugging Face Hub (only datasets with
+CSV files, since the sandbox has no pyarrow), with no API keys. Every candidate is checked first: the OpenML feature list
+is read, or the first bytes of the Hugging Face file are downloaded and parsed. Only checked candidates go into the
+engineer's prompt, together with their real column names and the exact loading code. They are also recorded in
+`execution_results.dataset_candidates`. If the search fails, the engineer works as before.
+
+Model-written code runs with internet access in this mode: in Docker it uses the default `bridge`
 network, which can also reach your local network and services on the host. Use it on a machine/network where that is
 acceptable; `kiwis check` warns when it is enabled. In `isolated` mode the flag only changes what the engineer is
 told: nothing is blocked either way.

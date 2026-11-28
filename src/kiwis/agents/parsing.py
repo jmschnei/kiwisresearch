@@ -162,7 +162,8 @@ async def chat_json(llm, messages: list, config, required: tuple = ()) -> tuple[
     return text, data
 
 
-_CODE_FENCE = re.compile(r"```([a-zA-Z0-9_+-]*)[ \t]*\n(.*?)```", re.DOTALL)
+# anything after the language on the opening line is ignored: models echo the prompt ("```python code block")
+_CODE_FENCE = re.compile(r"```([a-zA-Z0-9_+-]*)[^\n`]*\n(.*?)```", re.DOTALL)
 
 
 def extract_code(text: str) -> Optional[str]:
@@ -176,5 +177,5 @@ def extract_code(text: str) -> Optional[str]:
     data = extract_json(text)
     if data and isinstance(data.get("code"), str) and data["code"].strip():
         return data["code"]
-    match = re.search(r"```(?:python|py)[ \t]*\n(.*)", text, re.DOTALL)
+    match = re.search(r"```(?:python|py)\b[^\n`]*\n(.*)", text, re.DOTALL)
     return match.group(1) if match else None

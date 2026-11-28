@@ -40,6 +40,8 @@ class SandboxConfig(BaseModel):
     timeout_seconds: int = Field(default=600, ge=10)
     memory_mb: int = Field(default=4096, ge=512)
     network_isolated: bool = Field(default=True)
+    # with network access: search OpenML / Hugging Face for real datasets and give the engineer only verified ones
+    dataset_discovery: bool = Field(default=True)
     gpu_available: bool = Field(default=False)
 
 

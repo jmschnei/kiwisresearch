@@ -248,7 +248,7 @@ def test_reviewer_accepts_a_nested_draft():
 
     class LLM:
         async def chat(self, messages, config):
-            seen["prompt"] = messages[-1].content
+            seen.setdefault("prompt", messages[-1].content)  # the review prompt (a reformat request may follow)
             return ChatMessage("assistant", '{"overall_score": 5, "decision": "major_revision"}')
 
     state = PipelineState(research_topic="t")

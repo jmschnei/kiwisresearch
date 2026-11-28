@@ -6,10 +6,9 @@ Simulates a rigorous NeurIPS/ICML reviewer to critique methodology, detect falla
 from __future__ import annotations
 
 import json
-import re
 from .base import AgentContext, AgentOutput, AgentState, BaseAgent
 from ..models.defaults import DEFAULT_MODEL
-from .parsing import extract_json
+from .parsing import chat_json, normalize_paper
 
 
 class ReviewerAgent(BaseAgent):
@@ -91,9 +90,8 @@ Respond in structured JSON:
   ],
   "novelty_assessment": "Assessment of how novel this is vs. prior work",
   "required_changes": [
-    "{{"type": "must_change", "description": "..."}},",
-    ...,
-    "{{"type": "should_improve", "description": "..."}},",
+    {{"type": "must_change", "description": "..."}},
+    {{"type": "should_improve", "description": "..."}},
     ...
   ],
   "confidence": 0.85,
@@ -105,24 +103,17 @@ Respond in structured JSON:
         super().__init__("reviewer-agent")
         self._llm = llm_provider
         self._model_config = model_config
-        # Class method attribute fix
-        if not hasattr(self.__class__, 'REVIEW_CRITERIA'):
-            pass
 
     async def execute(self, context: AgentContext) -> AgentOutput:
         self.state = AgentState.RUNNING
-        
-        from .parsing import normalize_paper
+
         paper_content = normalize_paper(dict(context.paper_draft.get("content") or {}))
         results = context.execution_results
         analysis = context.analysis
-        
-        # Build the review prompt with all available content
-        sections_text = "\n\n".join([
-            f"## {k.replace('_', ' ').title()}\n{v}" 
-            for k, v in paper_content.get("sections", {}).items()
-        ])
-        
+
+        sections_text = "\n\n".join(
+            f"## {k.replace('_', ' ').title()}\n{v}" for k, v in paper_content.get("sections", {}).items())
+
         metrics_str = json.dumps(results.get("metrics", {}), indent=2) if isinstance(results.get("metrics"), dict) else str(results.get("stdout", "")[:3000])
         
         prompt = f"""Review the following research submission.
@@ -155,8 +146,7 @@ Provide a thorough, rigorous review covering ALL criteria. Be specific about wha
                 ChatMessage(role="system", content=self.SYSTEM_PROMPT),
                 ChatMessage(role="user", content=prompt),
             ]
-            from .parsing import chat_json
-            response_text, review_data = await chat_json(self._llm, msgs, config)
+            response_text, review_data = await chat_json(self._llm, msgs, config, required=("overall_verdict",))
             if review_data is None:  # keep the prose review so it is not lost
                 review_data = {"overall_verdict": "unparsed", "review_text": response_text[:8000]}
         else:
@@ -279,22 +269,4 @@ Changes you required: {json.dumps(prev.get("required_changes", []), default=str,
 Authors' response notes: {json.dumps(notes, default=str, ensure_ascii=False)[:2500]}
 Verify whether each required change was actually made in the text above (do not trust the notes alone). Do not raise
 new minor issues just to prolong the process; keep open only the problems that really remain."""
-
-    def _get_system_prompt(self) -> str:
-        return f"""You are a rigorous peer reviewer for NeurIPS/ICML.
-
-Review criteria:
-1. **Methodology**: Sound experimental design, appropriate baselines, statistical rigor
-2. **Novelty**: Truly new contribution vs. prior work  
-3. **Significance**: Practical/theoretical impact
-4. **Reproducibility**: Complete reporting of methods and hyperparameters
-5. **Writing**: Clear narrative, proper claims support, informative figures/tables
-
-Be specific and constructive. Provide:
-- Overall verdict (Accept/Borderline/Reject)
-- Strengths (what works well)
-- Weaknesses with severity (fatal/major/minor)
-- Required changes with type (must_change/should_improve)
-- Confidence in your assessment"""
-
 

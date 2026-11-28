@@ -1,0 +1,323 @@
+"""Find real public datasets for an experiment and check that they can be loaded, before the engineer writes code.
+
+Models asked to "download the real data" invent OpenML names and URLs. This module searches two open catalogues
+(no API keys) and returns only candidates verified just now, with their real column names and a load snippet:
+
+* OpenML: the list of active datasets (one request, cached per process) filtered by name; verified with the
+  dataset's feature list. Loaded in the sandbox with ``fetch_openml(data_id=...)``.
+* Hugging Face Hub: dataset search restricted to CSV datasets (the sandbox has pandas but no pyarrow); verified by
+  downloading the first bytes of the file and reading its header.
+
+Everything is best effort: a network error just yields fewer (or no) candidates.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import csv
+import io
+import logging
+import re
+from dataclasses import asdict, dataclass, field
+from typing import Optional
+
+logger = logging.getLogger(__name__)
+
+OPENML_LIST = "https://www.openml.org/api/v1/json/data/list/status/active/limit/10000"
+OPENML_FEATURES = "https://www.openml.org/api/v1/json/data/features/{did}"
+HF_SEARCH = "https://huggingface.co/api/datasets?search={query}&filter=format:csv&limit=5"
+HF_INFO = "https://huggingface.co/api/datasets/{id}?blobs=true"  # blobs: file sizes
+HF_FILE = "https://huggingface.co/datasets/{id}/resolve/main/{path}"
+
+MAX_INSTANCES = 200_000  # CPU sandbox with a time limit of a few minutes
+MAX_COLUMNS_SHOWN = 30
+_STOPWORDS = {
+    "a", "an", "the", "of", "for", "in", "on", "with", "and", "or", "to", "via", "using", "from", "by", "is", "are",
+    "data", "dataset", "datasets", "based", "learning", "model", "models", "method", "methods", "approach", "novel",
+    "improved", "improve", "improves", "improving", "prediction", "predicting", "analysis", "study", "towards",
+    "effect", "effects", "than", "that", "this", "will", "can", "more", "better", "over", "into", "their", "when",
+    "performance", "accuracy", "compared", "neural", "network", "networks", "deep", "machine", "task", "tasks",
+}
+_openml_catalogue: Optional[list[dict]] = None
+
+
+@dataclass
+class DatasetCandidate:
+    source: str  # "openml" | "huggingface"
+    name: str
+    load: str  # Python that loads it into a DataFrame ``df``
+    columns: list[str] = field(default_factory=list)
+    rows: Optional[int] = None
+    target: str = ""
+    url: str = ""
+    note: str = ""
+    matched: str = ""  # the query that found it
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+def _dataset_name_parts(names) -> list[str]:
+    """"ESOL (Delaney) dataset" -> ["ESOL", "Delaney"]."""
+    parts: list[str] = []
+    for ds in names or []:
+        name = ds.get("name") if isinstance(ds, dict) else str(ds)
+        for part in re.split(r"[()\[\],/;]| or | and ", str(name or "")):
+            part = re.sub(r"\b(dataset|data set|benchmark|subset)\b", "", part, flags=re.IGNORECASE).strip(" -_.")
+            if 2 < len(part) <= 40:
+                parts.append(part)
+    return parts
+
+
+def _dedupe(terms: list[str], exclude=()) -> list[str]:
+    seen = {t.lower() for t in exclude}
+    out = []
+    for t in terms:
+        if t.lower() not in seen:
+            seen.add(t.lower())
+            out.append(t)
+    return out
+
+
+def search_tiers(plan: dict, topic: str = "", hypothesis: str = "", names=(), limit: int = 8) -> tuple[list[str], list[str]]:
+    """``(primary, fallback)`` search terms. Primary: dataset names (``names`` suggested for the hypothesis, then the
+    plan's) and pairs of adjacent topic keywords ("credit card"). Fallback, used only when the primary terms find
+    nothing: single keywords, which also match unrelated datasets ("graph" -> any graph dataset)."""
+    words = re.findall(r"[A-Za-z][A-Za-z0-9\-]+", topic or "")
+    keep = [len(w) >= 3 and w.lower() not in _STOPWORDS for w in words]
+    pairs = [f"{words[i]} {words[i + 1]}" for i in range(len(words) - 1) if keep[i] and keep[i + 1]][:2]
+    primary = _dedupe(_dataset_name_parts(names) + _dataset_name_parts((plan or {}).get("datasets")) + pairs)[:limit]
+    singles = [w for w in re.findall(r"[A-Za-z][A-Za-z0-9\-]+", f"{topic}\n{hypothesis}")
+               if len(w) >= 4 and w.lower() not in _STOPWORDS]
+    return primary, _dedupe(singles, exclude=primary)[:4]
+
+
+def search_terms(plan: dict, topic: str = "", hypothesis: str = "", names=(), limit: int = 8) -> list[str]:
+    """All search terms, primary first (see ``search_tiers``)."""
+    primary, fallback = search_tiers(plan, topic, hypothesis, names, limit)
+    return (primary + fallback)[:limit]
+
+
+def _tokens(text: str) -> list[str]:
+    return [t for t in re.split(r"[^a-z0-9]+", text.lower()) if t]
+
+
+def _openml_match(name: str, term: str) -> int:
+    """0 = no match, 2 = same name, 1 = a name token starts with the term (or the term contains the whole name)."""
+    n, t = re.sub(r"[^a-z0-9]", "", name.lower()), re.sub(r"[^a-z0-9]", "", term.lower())
+    if not t or not n:
+        return 0
+    if n == t:
+        return 2
+    if len(t) >= 4 and any(tok.startswith(t) for tok in _tokens(name)):
+        return 1
+    if len(n) >= 5 and n in t:
+        return 1
+    return 0
+
+
+def _quality(entry: dict, key: str) -> Optional[int]:
+    for q in entry.get("quality") or []:
+        if q.get("name") == key:
+            try:
+                return int(float(q.get("value")))
+            except (TypeError, ValueError):
+                return None
+    return None
+
+
+def openml_matches(catalogue: list[dict], terms: list[str], limit: int = 3) -> list[dict]:
+    """Catalogue entries whose name matches a term; generated variants (BNG(...)) and huge datasets are skipped, and
+    of several versions of a name the first is kept."""
+    best: dict[str, tuple[tuple, dict, str]] = {}  # name -> (rank, entry, term); lower rank is better
+    for order, term in enumerate(terms):
+        for entry in catalogue:
+            name = str(entry.get("name", ""))
+            if name.startswith("BNG(") or (_quality(entry, "NumberOfInstances") or 0) > MAX_INSTANCES:
+                continue
+            score = _openml_match(name, term)
+            if not score:
+                continue
+            rank = (-score, order, entry.get("version", 1))
+            if name.lower() not in best or rank < best[name.lower()][0]:
+                best[name.lower()] = (rank, entry, term)
+    ranked = sorted(best.values(), key=lambda b: b[0])
+    return [dict(entry, _matched=term) for _, entry, term in ranked[:limit]]
+
+
+def csv_header(sample: bytes, path: str) -> list[str]:
+    """Column names from the first bytes of a CSV/TSV file."""
+    text = sample.decode("utf-8", errors="replace")
+    lines = text.splitlines()
+    if len(lines) < 2:  # a header alone (or nothing) is not a usable dataset
+        return []
+    delimiter = "\t" if path.lower().endswith((".tsv", ".tsv.gz")) or lines[0].count("\t") > lines[0].count(",") else ","
+    try:
+        return [c.strip() for c in next(csv.reader(io.StringIO(lines[0]), delimiter=delimiter)) if c.strip()]
+    except (csv.Error, StopIteration):
+        return []
+
+
+MAX_FILE_BYTES = 200 * 1024 * 1024
+
+
+def _hf_files(info: dict) -> list[tuple[str, Optional[int]]]:
+    """(path, size) of the CSV/TSV files of a dataset small enough for the sandbox, the likely main file first."""
+    files = [(s.get("rfilename", ""), s.get("size")) for s in info.get("siblings") or []]
+    files = [(f, size) for f, size in files if f.lower().endswith((".csv", ".tsv")) and not f.startswith(".")
+             and not (isinstance(size, int) and size > MAX_FILE_BYTES)]
+    def rank(fs):
+        name = fs[0].lower()
+        return (0 if re.search(r"train|full|all", name) else 2 if re.search(r"test|valid|dev", name) else 1, len(name))
+    return sorted(files, key=rank)
+
+
+def _size(size: int) -> str:
+    return f"{size / 1e6:.1f} MB" if size >= 1e6 else f"{max(1, round(size / 1e3))} KB"
+
+
+class DatasetFinder:
+    """``await DatasetFinder()(plan, topic, hypothesis)`` -> verified candidates (at most ``max_candidates``)."""
+
+    def __init__(self, timeout: float = 20.0, max_candidates: int = 4, get=None):
+        self._timeout = timeout
+        self._max = max_candidates
+        self._get_override = get  # tests inject a fake: async (url, max_bytes) -> bytes
+
+    async def _get(self, url: str, max_bytes: Optional[int] = None) -> bytes:
+        if self._get_override is not None:
+            return await self._get_override(url, max_bytes)
+        import httpx
+
+        headers = {"User-Agent": "KiwisResearch/1.0"}
+        if max_bytes:
+            headers["Range"] = f"bytes=0-{max_bytes - 1}"
+        async with httpx.AsyncClient(timeout=self._timeout, follow_redirects=True, headers=headers) as client:
+            resp = await client.get(url)
+            resp.raise_for_status()
+            return resp.content[:max_bytes] if max_bytes else resp.content
+
+    async def _json(self, url: str):
+        import json
+        return json.loads(await self._get(url))
+
+    async def __call__(self, plan: dict, topic: str = "", hypothesis: str = "", names=()) -> list[DatasetCandidate]:
+        """``names``: dataset names suggested for the hypothesis (searched first)."""
+        primary, fallback = search_tiers(plan, topic, hypothesis, names)
+        found = await self._search(primary) if primary else []
+        return found or (await self._search(fallback) if fallback else [])
+
+    async def _search(self, terms: list[str]) -> list[DatasetCandidate]:
+        results = await asyncio.gather(self._openml(terms), self._huggingface(terms), return_exceptions=True)
+        found: list[DatasetCandidate] = []
+        for r in results:
+            if isinstance(r, Exception):
+                logger.warning("dataset search failed: %s", r)
+            else:
+                found += r
+        # the plan's own names come first in ``terms``: order candidates by the term that found them
+        order = {t: i for i, t in enumerate(terms)}
+        found.sort(key=lambda c: order.get(c.matched, len(order)))
+        return found[: self._max]
+
+    async def _openml(self, terms: list[str]) -> list[DatasetCandidate]:
+        return await self._verify_openml(openml_matches(await self._openml_catalogue(), terms))
+
+    async def _openml_catalogue(self) -> list[dict]:
+        """All active OpenML datasets (~5 MB, one request); cached per process except with an injected fetcher."""
+        global _openml_catalogue
+        if _openml_catalogue is not None and self._get_override is None:
+            return _openml_catalogue
+        catalogue = ((await self._json(OPENML_LIST)).get("data") or {}).get("dataset") or []
+        if self._get_override is None:
+            _openml_catalogue = catalogue
+        return catalogue
+
+    async def _verify_openml(self, entries: list[dict]) -> list[DatasetCandidate]:
+        out = []
+        for e in entries:
+            did = e.get("did")
+            try:
+                feats = (await self._json(OPENML_FEATURES.format(did=did))).get("data_features", {}).get("feature", [])
+            except Exception as exc:  # noqa: BLE001 - unverifiable -> skipped
+                logger.info("OpenML %s not verified: %s", did, exc)
+                continue
+            columns = [f.get("name", "") for f in feats if f.get("is_ignore") != "true" and f.get("is_row_identifier") != "true"]
+            target = next((f.get("name", "") for f in feats if f.get("is_target") == "true"), "")
+            if not columns:
+                continue
+            out.append(DatasetCandidate(
+                source="openml", name=f"{e.get('name')} (OpenML id {did}, version {e.get('version', 1)})",
+                load=(f'from sklearn.datasets import fetch_openml\n'
+                      f'df = fetch_openml(data_id={did}, as_frame=True, data_home="./data", parser="auto").frame'),
+                columns=columns, rows=_quality(e, "NumberOfInstances"), target=target,
+                url=f"https://www.openml.org/d/{did}", matched=e.get("_matched", "")))
+        return out
+
+    async def _huggingface(self, terms: list[str]) -> list[DatasetCandidate]:
+        import urllib.parse
+
+        out, seen = [], set()
+        for term in terms[:4]:  # the first verified hit of each term: different datasets, not copies of one
+            try:
+                hits = await self._json(HF_SEARCH.format(query=urllib.parse.quote(term)))
+            except Exception as exc:  # noqa: BLE001
+                logger.info("HF search %r failed: %s", term, exc)
+                continue
+            for hit in hits[:3]:
+                ds_id = hit.get("id", "")
+                if not ds_id or ds_id in seen or hit.get("gated") or hit.get("private") or hit.get("disabled"):
+                    continue
+                seen.add(ds_id)
+                candidate = await self._verify_hf(ds_id, term)
+                if candidate:
+                    out.append(candidate)
+                    break
+            if len(out) >= 3:
+                break
+        return out
+
+    async def _verify_hf(self, ds_id: str, term: str) -> Optional[DatasetCandidate]:
+        try:
+            info = await self._json(HF_INFO.format(id=ds_id))
+            files = _hf_files(info)
+            if not files:
+                return None
+            path, size = files[0]
+            url = HF_FILE.format(id=ds_id, path=path)
+            columns = csv_header(await self._get(url, max_bytes=65536), path)
+        except Exception as exc:  # noqa: BLE001
+            logger.info("HF %s not verified: %s", ds_id, exc)
+            return None
+        if not columns:
+            return None
+        sep = ', sep="\\t"' if path.lower().endswith(".tsv") else ""
+        notes = [f"file size: {_size(size)}" if isinstance(size, int) else ""]
+        license_ = (info.get("cardData") or {}).get("license")
+        notes.append(f"license: {license_}" if license_ and license_ != "unknown" else "")
+        notes.append("other files: " + ", ".join(f for f, _ in files[1:4]) if len(files) > 1 else "")
+        note = "; ".join(n for n in notes if n)
+        return DatasetCandidate(source="huggingface", name=f"{ds_id} ({path})",
+                                load=f'import pandas as pd\ndf = pd.read_csv("{url}"{sep})',
+                                columns=columns, url=url, note=note, matched=term)
+
+
+def format_candidates(candidates: list[DatasetCandidate]) -> str:
+    """The prompt block that lists verified datasets for the engineer."""
+    if not candidates:
+        return ""
+    lines = ["VERIFIED DATASETS (found in public catalogues and checked just now: they exist and load; the column names "
+             "are the real ones). Use the one that fits the hypothesis, with this exact loading code; if none fits, "
+             "say so in a comment and use another real source:"]
+    for i, c in enumerate(candidates, 1):
+        cols = ", ".join(c.columns[:MAX_COLUMNS_SHOWN]) + (" ..." if len(c.columns) > MAX_COLUMNS_SHOWN else "")
+        meta = [f"rows: {c.rows}" if c.rows else "", f"target column: {c.target}" if c.target else "", c.note]
+        lines.append(f"\n{i}. {c.name} [{c.source}] {c.url}\n   columns ({len(c.columns)}): {cols}"
+                     + "".join(f"\n   {m}" for m in meta if m)
+                     + "\n   load:\n" + "\n".join("     " + l for l in c.load.splitlines()))
+    return "\n".join(lines)
+
+
+async def find_datasets(plan: dict, topic: str = "", hypothesis: str = "", names=()) -> list[DatasetCandidate]:
+    """Default finder used by the engineer when the sandbox has internet access."""
+    return await DatasetFinder()(plan, topic, hypothesis, names)

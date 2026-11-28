@@ -99,4 +99,8 @@ class AgentFactory:
             kwargs["output_dir"] = self._output_dir
         if role == AgentRole.ENGINEER:
             kwargs["sandbox"] = self._sandbox
+            sandbox_cfg = self._settings.sandbox
+            if not sandbox_cfg.network_isolated and sandbox_cfg.dataset_discovery:
+                from ..execution.dataset_discovery import find_datasets
+                kwargs["dataset_finder"] = find_datasets
         return self._agent_classes()[role](**kwargs)

@@ -6,11 +6,14 @@ Writes Python scripts, runs experiments, analyzes tracebacks, and fixes bugs ite
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 from .base import AgentContext, AgentOutput, AgentState, BaseAgent
 from ..models.defaults import DEFAULT_MODEL
 from .parsing import extract_code, strip_thinking
+
+logger = logging.getLogger(__name__)
 
 
 class EngineerAgent(BaseAgent):
@@ -39,15 +42,17 @@ Script requirements:
 - Save figures as PNG files in the current directory (use matplotlib.use("Agg")) and results to results.json.
 - Never invent numbers: every reported value must be computed by the script.
 
-Answer with the complete script in ONE ```python code block and nothing else."""
+Answer with the complete script in ONE fenced code block that starts with a line containing only ```python, and
+nothing else."""
 
     OFFLINE = """- NO network access: nothing can be downloaded (no dataset downloads, no URLs, no APIs).
 - Data: generate a synthetic dataset with numpy (fixed random seed) that mimics the real setting, or use a
   dataset bundled with scikit-learn that needs no download (load_diabetes, load_breast_cancer, load_wine, load_iris,
   load_digits). State in a comment which real dataset the synthetic data stands in for."""
 
-    ONLINE = """- Internet access is available: use REAL public data. Get the dataset named in the plan (or the closest public
-  equivalent). Prefer sources you can address by name over guessed URLs:
+    ONLINE = """- Internet access is available: use REAL public data. If the request lists VERIFIED DATASETS, use one of them with
+  its exact loading code and column names. Otherwise get the dataset named in the plan (or the closest public
+  equivalent), preferring sources you can address by name over guessed URLs:
   * OpenML: sklearn.datasets.fetch_openml(name="...", version=1, as_frame=True, data_home="./data")
   * direct files from stable hosts, read with pandas.read_csv(url): MoleculeNet/DeepChem CSVs under
     https://deepchemdata.s3-us-west-1.amazonaws.com/datasets/ (e.g. delaney-processed.csv, SAMPL.csv, lipo.csv,
@@ -61,13 +66,17 @@ Answer with the complete script in ONE ```python code block and nothing else."""
   features with pandas/numpy (string lengths, character counts) or use the numeric columns the file already has.
 - If the download fails, print the error and fall back to synthetic data, and say so in DATA_SOURCE."""
 
-    def __init__(self, llm_provider=None, model_config=None, sandbox=None, max_debug_iterations: int = 3):
+    def __init__(self, llm_provider=None, model_config=None, sandbox=None, max_debug_iterations: int = 3,
+                 dataset_finder=None):
         super().__init__("engineer-agent")
         self._llm = llm_provider
         self._model_config = model_config
         self._sandbox = sandbox
         self._bug_count = 0
         self._max_debug_iterations = max_debug_iterations
+        # async (plan, topic, hypothesis) -> [DatasetCandidate]; used only with internet access
+        self._dataset_finder = dataset_finder
+        self._datasets_block = ""
 
     @property
     def network(self) -> bool:
@@ -92,6 +101,7 @@ Answer with the complete script in ONE ```python code block and nothing else."""
 
         data_note = ("download the real data" if self.network
                      else "NOT downloadable here - simulate them or use a bundled scikit-learn dataset")
+        self._datasets_block = await self._find_datasets(context, plan)
         prompt = f"""Implement this experiment as a single runnable Python script.
 
 Hypothesis: {context.hypothesis or "No hypothesis"}
@@ -104,6 +114,8 @@ Metrics to report: {json.dumps(metrics)}
 
 The script must: load or build the data, print DATA_SOURCE, implement the proposed method and the baseline(s), train, evaluate on a held-out
 split, print the metrics and the RESULTS_JSON line, and save at least one PNG figure."""
+        if self._datasets_block:
+            prompt += "\n\n" + self._datasets_block
 
         results = context.execution_results
         code = extract_code(await self._ask(prompt)) if self._llm else None
@@ -142,6 +154,52 @@ split, print the metrics and the RESULTS_JSON line, and save at least one PNG fi
         )
         return self.output
 
+    async def _find_datasets(self, context: AgentContext, plan: dict) -> str:
+        """Search public catalogues for real datasets (internet access only) and return the prompt block listing the
+        verified ones; they are also recorded in ``execution_results["dataset_candidates"]``."""
+        if not (self.network and self._dataset_finder):
+            return ""
+        from ..execution.dataset_discovery import format_candidates
+        names = await self._suggest_dataset_names(context, plan)
+        context.execution_results["dataset_search_names"] = names
+        try:
+            candidates = await self._dataset_finder(plan, context.research_topic or "", context.hypothesis or "",
+                                                    names=names)
+        except Exception as exc:  # noqa: BLE001 - discovery is optional; the engineer still has the generic guidance
+            logger.warning("dataset discovery failed: %s", exc)
+            return ""
+        context.execution_results["dataset_candidates"] = [
+            {"name": c.name, "source": c.source, "url": c.url, "rows": c.rows, "columns": len(c.columns)}
+            for c in candidates]
+        return format_candidates(candidates)
+
+    SUGGEST_PROMPT = ("You name public benchmark datasets. Give the short, exact names under which well-known public "
+                      "datasets suitable for the experiment are published (as on OpenML, Hugging Face, MoleculeNet, UCI, "
+                      "Kaggle), most suitable first, e.g. \"ESOL\", \"FreeSolv\", \"adult\", \"credit-g\". Names only: no "
+                      "URLs, no descriptions. Reply with ONLY {\"datasets\": [\"name\", ...]} (at most 5).")
+
+    async def _suggest_dataset_names(self, context: AgentContext, plan: dict) -> list[str]:
+        """Names of well-known public datasets for the hypothesis. Models know benchmark names well even when they
+        invent URLs; the names are only search terms, every hit is verified. [] without a model or on failure."""
+        if not self._llm:
+            return []
+        from ..models.base import ChatMessage, ModelConfig
+        from .parsing import chat_json
+        planned = [d.get("name") if isinstance(d, dict) else str(d) for d in (plan.get("datasets") or [])][:3]
+        user = (f"Research topic: {context.research_topic}\nHypothesis: {context.hypothesis}\n"
+                f"Datasets mentioned in the plan: {json.dumps(planned)}")
+        config = self._model_config or ModelConfig(model_name=DEFAULT_MODEL, temperature=0.2)
+        msgs = [ChatMessage(role="system", content=self.SUGGEST_PROMPT), ChatMessage(role="user", content=user)]
+        try:
+            _, data = await chat_json(self._llm, msgs, config, required=("datasets",))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("dataset name suggestion failed: %s", exc)
+            return []
+        names = (data or {}).get("datasets")
+        if not isinstance(names, list):
+            return []
+        return [n.strip() for n in names if isinstance(n, str) and 1 < len(n.strip()) <= 60 and "://" not in n][:5]
+
     def _store_result(self, results: dict, result) -> None:
         ok = result.status.name == "SUCCESS"
         results["status"] = ("success" if self._bug_count == 0 else "completed_after_debug") if ok else "failed"
@@ -169,6 +227,9 @@ split, print the metrics and the RESULTS_JSON line, and save at least one PNG fi
             if _DOWNLOAD_ERROR.search(result.stdout or ""):
                 return ("The script ran, but downloading the real data failed (see the script output), so it used "
                         "synthetic data. Internet access IS available: use a different, real public source.")
+            if self._datasets_block:
+                return ("The script ran on synthetic data, but verified real datasets are available (listed below). Load "
+                        "the one that fits the hypothesis with its exact loading code and use its real column names.")
             return ("The script ran on synthetic data, but internet access IS available. Use a real public dataset: the "
                     "one in the plan or the closest public equivalent for this hypothesis (keep the synthetic fallback "
                     "only for a failed download).")
@@ -206,7 +267,9 @@ Script output before it stopped (last part):
 ```
 
 Fix the root cause. Remember: {limits}, only numpy/pandas/scipy/scikit-learn/matplotlib/seaborn (no pip).{simplify}
-Return the COMPLETE corrected script in ONE ```python code block."""
+Return the COMPLETE corrected script in ONE fenced python code block."""
+        if self._datasets_block:
+            debug_prompt += "\n\n" + self._datasets_block
         if not self._llm:
             return None
         return extract_code(await self._ask(debug_prompt))
