@@ -84,46 +84,74 @@ def _proposed_by_hypothesis(names: list[str], kind: str, hypothesis: str) -> set
     return next(iter(matching.values())) if len(matching) == 1 else set()
 
 
-def hypothesis_outcome(metrics: dict, hypothesis: str = "") -> dict | None:
+def hypothesis_outcome(metrics: dict, hypothesis: str = "", runs: list | None = None) -> dict | None:
     """Whether the proposed method beat the baseline(s), from metric names such as ``test_mae_proposed`` /
-    ``test_mae_baseline``: {"verdict": "supported" | "not_supported" | "mixed" | "inconclusive", "detail": "..."}.
-    Per metric kind the best proposed value is compared with the best baseline value. Without a ``proposed`` name,
-    the method named in the ``hypothesis`` is taken as the proposed one when exactly one method matches. None when
-    it cannot be told which value is the proposed method's."""
+    ``test_mae_baseline``: {"verdict", "detail", "significance_tested"}. Verdicts: "supported", "not_significant"
+    (better, but not significantly over the seeds), "not_supported", "mixed", "inconclusive".
+
+    Per metric kind the best proposed value is compared with the best baseline value (means when the metrics are
+    means over seeds). With ``runs`` (one dict per seed, see ``statistics.parse_seed_results``) and at least
+    ``MIN_SEEDS`` paired values, a difference counts only if a two-sided paired t-test gives p < 0.05. Without a
+    ``proposed`` name, the method named in the ``hypothesis`` is taken as the proposed one when exactly one method
+    matches. None when it cannot be told which value is the proposed method's."""
     import math
-    per_kind = []
+    from .statistics import ALPHA, MIN_SEEDS, paired_test, paired_values
+    per_kind, tested = [], False
     for (kind, lower), values in _metric_groups(metrics).items():
         tokens = {n: set(re.split(r"[^a-z0-9]+", n.lower())) for n in values}
         if not any(tokens[n] & _PROPOSED for n in values):
             for n in _proposed_by_hypothesis(list(values), kind, hypothesis):
                 tokens[n] = tokens[n] | {"proposed"}
-        proposed = [v for n, v in values.items() if tokens[n] & _PROPOSED]
-        baselines = [v for n, v in values.items() if not tokens[n] & (_PROPOSED | _NOT_A_BASELINE)]
+        proposed = {n: v for n, v in values.items() if tokens[n] & _PROPOSED}
+        baselines = {n: v for n, v in values.items() if not tokens[n] & (_PROPOSED | _NOT_A_BASELINE)}
         if not proposed or not baselines:
             continue
-        best = min if lower else max
-        p, b = best(proposed), best(baselines)
+        pick = min if lower else max
+        p_name = pick(proposed, key=proposed.get)
+        b_name = pick(baselines, key=baselines.get)
+        p, b = proposed[p_name], baselines[b_name]
         if math.isclose(p, b, rel_tol=1e-9, abs_tol=1e-12):
             outcome = "tie"
         else:
             outcome = "better" if (p < b) == lower else "worse"
-        per_kind.append((outcome, f"{kind.upper()} proposed {p:.4g} vs. best baseline {b:.4g}, "
-                                  f"{'lower' if lower else 'higher'} is better"))
+        detail = f"{kind.upper()} proposed {p:.4g} vs. best baseline {b:.4g}, {'lower' if lower else 'higher'} is better"
+        a_vals, b_vals = paired_values(runs or [], p_name, b_name)
+        test = paired_test(a_vals, b_vals) if len(a_vals) >= MIN_SEEDS else None
+        if test is not None:
+            tested = True
+            wins = sum(1 for x, y in zip(a_vals, b_vals) if (x < y if lower else x > y))
+            detail += (f"; mean over {test['n']} seeds, paired t-test p = {test['p']:.3g}, "
+                       f"proposed better in {wins}/{test['n']} seeds")
+            if outcome != "tie" and test["p"] >= ALPHA:
+                outcome += "_ns"
+        per_kind.append((outcome, detail))
     if not per_kind:
         return None
     outcomes = {o for o, _ in per_kind}
-    verdict = ("supported" if outcomes == {"better"} else "not_supported" if outcomes <= {"worse", "tie"} and "worse" in outcomes
-               else "inconclusive" if outcomes == {"tie"} else "mixed")
-    return {"verdict": verdict, "detail": "; ".join(d for _, d in per_kind)}
+    if outcomes == {"better"}:
+        verdict = "supported"
+    elif outcomes == {"tie"}:
+        verdict = "inconclusive"
+    elif outcomes <= {"better", "better_ns", "tie"} and "better_ns" in outcomes:
+        verdict = "not_significant"
+    elif outcomes <= {"worse", "worse_ns", "tie"}:
+        verdict = "not_supported"
+    else:
+        verdict = "mixed"
+    return {"verdict": verdict, "detail": "; ".join(d for _, d in per_kind), "significance_tested": tested}
 
 
-def hypothesis_verdict_note(metrics: dict, hypothesis: str = "") -> str:
+def hypothesis_verdict_note(metrics: dict, hypothesis: str = "", runs: list | None = None) -> str:
     """Mandatory statement about the hypothesis for the writer and the reviewer (empty when it cannot be computed)."""
-    outcome = hypothesis_outcome(metrics, hypothesis)
+    outcome = hypothesis_outcome(metrics, hypothesis, runs)
     if not outcome:
         return ""
     text = {
-        "supported": "The results SUPPORT the hypothesis on every compared metric.",
+        "supported": "The results SUPPORT the hypothesis on every compared metric"
+                     + (" (statistically significant over the seeds)." if outcome["significance_tested"]
+                        else " (single run: no significance test was possible)."),
+        "not_significant": "The proposed method is better on average, but NOT significantly (paired t-test over the "
+                           "seeds, p >= 0.05): the results do not establish the hypothesis.",
         "not_supported": "The results do NOT support the hypothesis: the proposed method is not better than the baseline.",
         "mixed": "The results support the hypothesis only PARTIALLY: better on some metrics, not on others.",
         "inconclusive": "The results are INCONCLUSIVE: the proposed method and the baseline performed the same.",
@@ -132,6 +160,18 @@ def hypothesis_verdict_note(metrics: dict, hypothesis: str = "") -> str:
         " Never write that the results show, confirm or demonstrate the hypothesis: present it as the hypothesis that "
         "was tested, then state this verdict (in the abstract too).")
     return f"HYPOTHESIS VERDICT (computed from the metrics; mandatory): {text} ({outcome['detail']}).{rule}"
+
+
+def statistics_note(results: dict) -> str:
+    """Mean ± std over the seeds for every metric, computed from the SEED_RESULTS lines (empty for a single run)."""
+    stats = results.get("metric_stats") or {}
+    if not stats:
+        return ("Single run (no repetitions): there is no variance and no significance test; say so and do not claim "
+                "statistical significance.") if has_results(results) else ""
+    n = max(s["n"] for s in stats.values())
+    lines = [f"- {name}: {s['mean']:.4g} ± {s['std']:.2g} (n = {s['n']})" for name, s in stats.items()]
+    return (f"Statistics over {n} seeds (computed from the per-seed results; authoritative; mean ± sample std):\n"
+            + "\n".join(lines))
 
 
 def metric_ranking(metrics: dict) -> str:
@@ -250,7 +290,8 @@ Respond in structured format when providing analysis:
         metrics = results.get("metrics") or {}
         stdout_tail = "\n".join((results.get("stdout") or "").splitlines()[-50:])  # final metrics are printed last
         data_summary = (f"Final metrics (parsed from the run):\n{json.dumps(metrics, indent=2)}\n\n" if metrics else "")
-        ranking = "\n".join(filter(None, (metric_ranking(metrics), hypothesis_verdict_note(metrics, context.hypothesis))))
+        ranking = "\n".join(filter(None, (metric_ranking(metrics), statistics_note(results),
+                                          hypothesis_verdict_note(metrics, context.hypothesis, results.get("per_seed")))))
         if ranking:
             data_summary = ranking + "\n\n" + data_summary
         data_summary += f"Last lines of the experiment output:\n{stdout_tail}"
@@ -263,9 +304,10 @@ Hypothesis: {context.hypothesis}
 {data_summary[:4000]}
 
 Rules: use ONLY the numbers above. Do not invent means, standard deviations, confidence intervals or p-values that
-the output does not contain; if a statistic cannot be computed from it, say so in "limitations". A single run gives
-no variance, so do not claim statistical significance from it. State whether the results support the hypothesis:
-the proposed method only "outperforms" a baseline if the ranking above says so.
+are not given above (the statistics block, if present, was computed from the per-seed results and may be quoted);
+if a statistic is not available, say so in "limitations". Without repetitions over seeds there is no variance, so
+do not claim statistical significance. State whether the results support the hypothesis: the proposed method only
+"outperforms" a baseline if the ranking and the verdict above say so.
 Optionally include Python visualization code that reads results.json."""
 
         if self._llm:

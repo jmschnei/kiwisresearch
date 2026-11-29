@@ -61,15 +61,39 @@ def as_text(value) -> str:
 
 
 def normalize_paper(paper: dict) -> dict:
-    """Title, abstract and every section as plain strings (in place; also returned)."""
+    """Title, abstract and every section as plain strings (in place; also returned), without repeated paragraphs or a
+    cut-off last sentence."""
     paper["title"] = as_text(paper.get("title")).strip() or "Untitled"
-    paper["abstract"] = as_text(paper.get("abstract"))
+    paper["abstract"] = clean_repetition(as_text(paper.get("abstract")))
     sections = paper.get("sections")
     if isinstance(sections, list):  # [{"title"/"name": ..., "text": ...}, ...]
         sections = {as_text(s.get("title") or s.get("name") or f"section_{i}").lower().replace(" ", "_"): s
                     for i, s in enumerate(sections) if isinstance(s, dict)}
-    paper["sections"] = {str(k): _section_text(v) for k, v in sections.items()} if isinstance(sections, dict) else {}
+    paper["sections"] = ({str(k): clean_repetition(_section_text(v)) for k, v in sections.items()}
+                         if isinstance(sections, dict) else {})
     return paper
+
+
+def clean_repetition(text: str) -> str:
+    """Small models fall into loops ("The evaluation will provide insights ..." 38 times) until the token limit cuts
+    them: paragraphs that repeat an earlier one are dropped, and so is a last sentence cut off mid-way."""
+    if not text:
+        return text
+    paragraphs, seen = [], set()
+    for para in re.split(r"\n\s*\n", text):
+        key = " ".join(para.split()).lower()
+        if key and key in seen:
+            continue
+        seen.add(key)
+        paragraphs.append(para)
+    text = "\n\n".join(paragraphs)
+    stripped = text.rstrip()
+    # cut mid-sentence: ends with a word or comma, and an earlier sentence ended (keep LaTeX like \end{itemize})
+    if re.search(r"[A-Za-z0-9,;]$", stripped) and not re.search(r"\\[a-z]+\{[^}]*\}$", stripped):
+        last_end = max(stripped.rfind(". "), stripped.rfind(".\n"), stripped.rfind("? "), stripped.rfind("! "))
+        if last_end > 0:
+            text = stripped[:last_end + 1]
+    return text
 
 
 _CITE_KEYS = re.compile(r"\\cite[tp]?\{([^}]*)\}")
@@ -123,8 +147,43 @@ def _parse_object(text: str) -> Optional[dict]:
     return _first_object(text) or _first_object(_repair_latex_escapes(text))
 
 
+def _close_truncated(text: str) -> Optional[str]:
+    """A reply cut off by the token limit inside its JSON object, with the open string and brackets closed (None if
+    there is no unterminated object). A trailing key without its value, or a dangling comma, is dropped."""
+    start = text.find("{")
+    if start < 0:
+        return None
+    body, stack, in_string, escaped = text[start:], [], False, False
+    for i, ch in enumerate(body):
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+        elif ch == '"':
+            in_string = True
+        elif ch in "{[":
+            stack.append(ch)
+        elif ch in "}]" and stack:
+            stack.pop()
+            if not stack:
+                return None  # the object is complete: not a truncation
+    if not stack:
+        return None
+    if escaped:
+        body = body[:-1]  # a lone backslash before the cut
+    if in_string:
+        body += '"'
+    body = re.sub(r"[\s,]*(?:```)?\s*$", "", body)
+    body = re.sub(r',?\s*"[^"\n]*"\s*:\s*$', "", body)  # "key": with no value
+    return body + "".join("}" if c == "{" else "]" for c in reversed(stack))
+
+
 def extract_json(text: str) -> Optional[dict]:
-    """The JSON object in ``text``: from a fenced block if there is one that parses, else anywhere in the text."""
+    """The JSON object in ``text``: from a fenced block if there is one that parses, else anywhere in the text, else
+    (a reply cut by the token limit) the unterminated object closed."""
     text = strip_thinking(text)
     for block in _FENCE.findall(text):
         obj = _parse_object(block)
@@ -135,7 +194,12 @@ def extract_json(text: str) -> Optional[dict]:
         obj = _parse_object(stripped)
         if obj is not None:
             return obj
-    return _first_object(text) or _first_object(_repair_latex_escapes(text))
+    found = _first_object(text) or _first_object(_repair_latex_escapes(text))
+    if found is None:
+        closed = _close_truncated(text)
+        if closed:
+            found = _parse_object(closed)
+    return found
 
 
 REFORMAT_PROMPT = ("Your answer did not contain the JSON object required by the instructions. Rewrite the SAME content "

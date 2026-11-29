@@ -147,15 +147,35 @@ def openml_matches(catalogue: list[dict], terms: list[str], limit: int = 3) -> l
 
 def csv_header(sample: bytes, path: str) -> list[str]:
     """Column names from the first bytes of a CSV/TSV file."""
+    return csv_sample(sample, path)[0]
+
+
+def csv_sample(sample: bytes, path: str) -> tuple[list[str], list[str]]:
+    """(column names, numeric columns) from the first bytes of a CSV/TSV file. A column is numeric when every value in
+    the complete sample rows parses as a number. ([], []) without at least one data row."""
     text = sample.decode("utf-8", errors="replace")
     lines = text.splitlines()
     if len(lines) < 2:  # a header alone (or nothing) is not a usable dataset
-        return []
+        return [], []
     delimiter = "\t" if path.lower().endswith((".tsv", ".tsv.gz")) or lines[0].count("\t") > lines[0].count(",") else ","
     try:
-        return [c.strip() for c in next(csv.reader(io.StringIO(lines[0]), delimiter=delimiter)) if c.strip()]
-    except (csv.Error, StopIteration):
-        return []
+        rows = list(csv.reader(io.StringIO("\n".join(lines[:-1] if len(lines) > 2 else lines)), delimiter=delimiter))
+    except csv.Error:
+        return [], []
+    header = [c.strip() for c in rows[0]] if rows else []
+    columns = [c for c in header if c]
+    data = [r for r in rows[1:200] if len(r) == len(header)]  # the last line may be cut by the byte limit
+
+    def number(v: str) -> bool:
+        try:
+            float(v)
+            return True
+        except ValueError:
+            return False
+
+    numeric = [h for i, h in enumerate(header) if h and data
+               and all(number(r[i].strip()) for r in data if r[i].strip()) and any(r[i].strip() for r in data)]
+    return columns, numeric
 
 
 MAX_FILE_BYTES = 200 * 1024 * 1024
@@ -202,10 +222,11 @@ class DatasetFinder:
         return json.loads(await self._get(url))
 
     async def __call__(self, plan: dict, topic: str = "", hypothesis: str = "", names=()) -> list[DatasetCandidate]:
-        """``names``: dataset names suggested for the hypothesis (searched first)."""
-        primary, fallback = search_tiers(plan, topic, hypothesis, names)
-        found = await self._search(primary) if primary else []
-        return found or (await self._search(fallback) if fallback else [])
+        """``names``: dataset names suggested for the hypothesis (searched first). Single topic keywords are not
+        searched: in practice they only matched unrelated datasets ("graph" -> scene graphs), which misled the
+        engineer more than no candidate at all."""
+        primary, _ = search_tiers(plan, topic, hypothesis, names)
+        return await self._search(primary) if primary else []
 
     async def _search(self, terms: list[str]) -> list[DatasetCandidate]:
         results = await asyncio.gather(self._openml(terms), self._huggingface(terms), return_exceptions=True)
@@ -285,11 +306,11 @@ class DatasetFinder:
                 return None
             path, size = files[0]
             url = HF_FILE.format(id=ds_id, path=path)
-            columns = csv_header(await self._get(url, max_bytes=65536), path)
+            columns, numeric = csv_sample(await self._get(url, max_bytes=65536), path)
         except Exception as exc:  # noqa: BLE001
             logger.info("HF %s not verified: %s", ds_id, exc)
             return None
-        if not columns:
+        if not columns or not numeric:  # no numeric column: text/QA data, not a dataset for these experiments
             return None
         sep = ', sep="\\t"' if path.lower().endswith(".tsv") else ""
         notes = [f"file size: {_size(size)}" if isinstance(size, int) else ""]

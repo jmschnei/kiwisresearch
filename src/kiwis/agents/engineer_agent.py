@@ -12,6 +12,7 @@ import re
 from .base import AgentContext, AgentOutput, AgentState, BaseAgent
 from ..models.defaults import DEFAULT_MODEL
 from .parsing import extract_code, strip_thinking
+from .statistics import MIN_SEEDS, parse_seed_results, summarize
 
 logger = logging.getLogger(__name__)
 
@@ -41,7 +42,12 @@ Script requirements:
   `<split>_<metric>_<method>` where <method> is `proposed` for the method of the hypothesis, `baseline` for the
   baseline (`baseline_<short name>` if there are several, e.g. `test_mae_baseline_rf`) and `ablation_<short name>`
   for ablations. Report every method you train, including baselines that beat the proposed one.
-- At the end print exactly one line `RESULTS_JSON: {...}` with all final metrics as a flat JSON object.
+- Repeat the whole split/train/evaluate procedure for 5 seeds (0-4; seed both the data split and the models) so the
+  results have a variance. After each repetition print one line
+  `SEED_RESULTS: {"seed": 0, "test_mae_proposed": ..., "test_mae_baseline_rf": ...}` (json.dumps, same metric names
+  for every seed and every method). Keep each repetition short: if time is tight use a smaller model or fewer epochs,
+  never fewer than 3 seeds. Statistics over the seeds are computed by the system: do not compute p-values yourself.
+- At the end print exactly one line `RESULTS_JSON: {...}` with the mean of each metric over the seeds (flat JSON).
 - Save figures as PNG files in the current directory (use matplotlib.use("Agg")) and results to results.json.
 - Never invent numbers: every reported value must be computed by the script.
 
@@ -61,7 +67,8 @@ nothing else."""
     https://deepchemdata.s3-us-west-1.amazonaws.com/datasets/ (e.g. delaney-processed.csv, SAMPL.csv, lipo.csv,
     BBBP.csv, tox21.csv.gz), UCI files under https://archive.ics.uci.edu/, raw GitHub files of well-known repos.
   URLs in the plan may be wrong: do not trust them blindly. Never use APIs that need keys or logins.
-- Save downloads under ./data/ and reuse them if they are already there; use a timeout (60 s) for every request.
+- Download with pandas.read_csv(url) or urllib.request (the `requests` package is NOT installed); save downloads
+  under ./data/ and reuse them if they are already there; use a timeout (60 s) for every request.
 - Right after loading, print the shape and `list(df.columns)`. Never guess column names: pick them from the printed
   columns (match by substring, e.g. the column whose name contains "measured" or "solubility"), or use the numeric
   columns directly.
@@ -101,6 +108,7 @@ nothing else."""
         self._bug_count = 0
         self._asked_for_real_data = False
         self._asked_for_distinct_methods = False
+        self._asked_for_seeds = False
         self._candidates = []
         plan = context.experiment_plan or {}
         metrics = [m.get("name") if isinstance(m, dict) else str(m) for m in (plan.get("metrics") or [])]
@@ -132,6 +140,7 @@ split, print the metrics and the RESULTS_JSON line, and save at least one PNG fi
             context.artifacts["experiment_code"] = code
         else:
             result = await self._sandbox.execute_python(code, filename="experiment.py")
+            good = (code, result) if result.status.name == "SUCCESS" else None  # last run that worked
             while self._bug_count < self._max_debug_iterations:
                 problem = self._problem(result)
                 if not problem:
@@ -141,6 +150,13 @@ split, print the metrics and the RESULTS_JSON line, and save at least one PNG fi
                     break
                 code = fixed
                 result = await self._sandbox.execute_python(code, filename="experiment.py")
+                if result.status.name == "SUCCESS":
+                    good = (code, result)
+            if result.status.name != "SUCCESS" and good is not None:
+                # an improvement request (real data, distinct methods, seeds) broke a script that worked: keep that one
+                code, result = good
+                results["kept_earlier_run"] = ("A later fix attempt failed; the results come from the last run that "
+                                               "completed successfully.")
             self._store_result(results, result)
             context.artifacts["experiment_code"] = code
             for path in result.artifacts:
@@ -219,6 +235,12 @@ split, print the metrics and the RESULTS_JSON line, and save at least one PNG fi
         if not ok:
             results["stderr"] = (result.stderr or result.error_traceback or "")[-5000:]
         metrics = self._extract_metrics(result.stdout) if ok else {}
+        runs = parse_seed_results(result.stdout) if ok else []
+        if runs:  # repetitions over seeds: the reported metrics are the means computed here
+            stats = summarize(runs)
+            results["per_seed"] = runs
+            results["metric_stats"] = stats
+            metrics = {**metrics, **{name: s["mean"] for name, s in stats.items()}}
         if metrics:
             results["metrics"] = metrics
 
@@ -264,7 +286,17 @@ split, print the metrics and the RESULTS_JSON line, and save at least one PNG fi
             return ("The script ran on synthetic data, but internet access IS available. Use a real public dataset: the "
                     "one in the plan or the closest public equivalent for this hypothesis (keep the synthetic fallback "
                     "only for a failed download).")
-        return self._identical_problem(result)
+        return self._identical_problem(result) or self._seeds_problem(result)
+
+    def _seeds_problem(self, result) -> str | None:
+        """Once: the run printed fewer than MIN_SEEDS SEED_RESULTS lines, so no variance or significance test."""
+        if self._asked_for_seeds or len(parse_seed_results(result.stdout)) >= MIN_SEEDS:
+            return None
+        self._asked_for_seeds = True
+        return ("The script ran, but it printed fewer than 3 `SEED_RESULTS: {...}` lines, so the results have no "
+                "variance and no significance test is possible. Wrap the split/train/evaluate procedure in a loop over "
+                "seeds 0-4 and print one `SEED_RESULTS: {\"seed\": s, <metric>: value, ...}` line (json.dumps) per seed, "
+                "with the same metric names, then RESULTS_JSON with the means. Keep it fast (smaller models if needed).")
 
     def _identical_problem(self, result) -> str | None:
         """Once: every method got exactly the same metrics, so the comparison is void (a real tie on every metric is
@@ -292,7 +324,8 @@ split, print the metrics and the RESULTS_JSON line, and save at least one PNG fi
         if result.status.name == "TIMEOUT":
             error += "\nThe script exceeded the time limit: use less data, fewer epochs and smaller models."
         simplify = ""
-        if self._bug_count >= self._max_debug_iterations:  # last chance: a simpler script that runs beats a failed one
+        if self._bug_count >= self._max_debug_iterations and result.status.name != "SUCCESS":
+            # last chance for a failing script: a simpler script that runs beats a failed one
             simplify = ("\nThis is the last attempt. SIMPLIFY: replace hand-written networks, layers and optimizers with "
                         "scikit-learn estimators and say so in a comment. Exact imports: "
                         "`from sklearn.neural_network import MLPRegressor, MLPClassifier` (proposed method), "

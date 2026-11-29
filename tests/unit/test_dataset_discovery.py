@@ -30,7 +30,7 @@ def test_search_terms_plan_names_first_then_topic():
     assert search_terms({}, "credit card fraud")[0] == "credit card"
 
 
-def test_single_keywords_are_only_a_fallback():
+def test_single_keywords_are_not_searched():
     primary, fallback = search_tiers({"datasets": [{"name": "Molecular Property Prediction Dataset"}]},
                                      "graph neural networks for molecular property prediction", names=["ESOL"])
     assert primary[:2] == ["ESOL", "Molecular Property Prediction"] and "graph" not in primary
@@ -49,7 +49,7 @@ def test_single_keywords_are_only_a_fallback():
         raise AssertionError(url)
 
     found = asyncio.run(DatasetFinder(get=get)({}, "graph mining", names=["ESOL"]))
-    assert [c.matched for c in found] == ["graph"]  # nothing for the names -> the keyword fallback ran
+    assert found == []  # nothing for the names: no unrelated "graph" dataset as a stand-in
     assert asyncio.run(DatasetFinder(get=get)({}, "graph mining", names=["graph-inference"]))[0].matched == "graph-inference"
 
 
@@ -131,7 +131,8 @@ class _Net:
     async def execute_python(self, code, filename="experiment.py"):
         from kiwis.execution.sandbox import ExecutionResult, ExecutionStatus
         self.runs += 1
-        return ExecutionResult(status=ExecutionStatus.SUCCESS, stdout=self.stdout)
+        seeds = "".join(f'SEED_RESULTS: {{"seed": {i}, "mae": 0.5}}\n' for i in range(3))
+        return ExecutionResult(status=ExecutionStatus.SUCCESS, stdout=self.stdout + seeds)
 
 
 class _Coder:
@@ -222,3 +223,11 @@ def test_reviewer_format_example_is_json_and_verdict_is_required():
     llm, state = TwoStep(), PipelineState(research_topic="t")
     out = asyncio.run(ReviewerAgent(llm_provider=llm, model_config=ModelConfig(model_name="m")).execute(state))
     assert llm.calls == 2 and out.data["verdict"] == "Reject"
+
+
+def test_csv_sample_needs_a_numeric_column():
+    from kiwis.execution.dataset_discovery import csv_sample
+    cols, numeric = csv_sample(b"SMILES,Question,Answer\nCCO,What is it?,Ethanol\nC,Name?,Methane\n", "qa.csv")
+    assert cols == ["SMILES", "Question", "Answer"] and numeric == []
+    cols, numeric = csv_sample(b"smiles,logS,note\nCCO,-0.77,a\nC,1e-3,\nCCC,-1.2,b\nCC", "esol.csv")  # last line cut
+    assert numeric == ["logS"]

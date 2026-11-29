@@ -263,10 +263,17 @@ Ensure the narrative is coherent and compelling.
         def tex(s: str) -> str:
             return re.sub(r"([_%&#$])", r"\\\1", str(s))
 
-        rows = "\n".join(f"{tex(name)} & {value:.4g} \\\\" for name, value in metrics.items())
         source = "; ".join(context.execution_results.get("data_sources") or []) or "not reported"
-        return [{"caption": tex(f"Metrics measured by the experiment script (data: {source}).")[:300],
-                 "content": "\\begin{tabular}{lr}\n\\toprule\nMetric & Value \\\\\n\\midrule\n" + rows +
+        stats = context.execution_results.get("metric_stats") or {}
+        if stats:  # repeated over seeds: mean ± sample std
+            n = max(s["n"] for s in stats.values())
+            rows = "\n".join(f"{tex(name)} & {s['mean']:.4g} $\\pm$ {s['std']:.2g} \\\\" for name, s in stats.items())
+            header, what = f"Mean $\\pm$ std ({n} seeds)", f"mean and sample standard deviation over {n} seeds"
+        else:
+            rows = "\n".join(f"{tex(name)} & {value:.4g} \\\\" for name, value in metrics.items())
+            header, what = "Value", "single run"
+        return [{"caption": tex(f"Metrics measured by the experiment script, {what} (data: {source}).")[:300],
+                 "content": f"\\begin{{tabular}}{{lr}}\n\\toprule\nMetric & {header} \\\\\n\\midrule\n" + rows +
                             "\n\\bottomrule\n\\end{tabular}"}]
 
     @staticmethod
@@ -277,7 +284,8 @@ Ensure the narrative is coherent and compelling.
         from .data_analyst_agent import has_results, hypothesis_outcome
         if not has_results(context.execution_results):
             return fix_hypothesis_claims(paper_data, context.hypothesis, "untested")
-        outcome = hypothesis_outcome(context.execution_results.get("metrics") or {}, context.hypothesis)
+        results = context.execution_results
+        outcome = hypothesis_outcome(results.get("metrics") or {}, context.hypothesis, results.get("per_seed"))
         if not outcome:
             return []
         return fix_hypothesis_claims(paper_data, context.hypothesis, outcome["verdict"], outcome["detail"])
@@ -285,7 +293,8 @@ Ensure the narrative is coherent and compelling.
     @staticmethod
     def _results_block(context: AgentContext) -> str:
         """What the experiment really produced. Without results, the paper must say so instead of inventing them."""
-        from .data_analyst_agent import data_source_note, has_results, hypothesis_verdict_note, metric_ranking
+        from .data_analyst_agent import (data_source_note, has_results, hypothesis_verdict_note, metric_ranking,
+                                         statistics_note)
         results, analysis = context.execution_results, context.analysis
         if not has_results(results):
             limits = "; ".join(analysis.get("limitations") or []) or f"status: {results.get('status', 'not run')}"
@@ -296,7 +305,8 @@ Ensure the narrative is coherent and compelling.
         metrics = results.get("metrics") or {}
         return (f"Execution Results (status: {results.get('status')}; these are the ONLY numbers you may report):\n"
                 f"{json.dumps(metrics, indent=2) if metrics else (results.get('stdout') or '')[-2000:]}\n"
-                f"{metric_ranking(metrics)}\n{hypothesis_verdict_note(metrics, context.hypothesis)}\n\n"
+                f"{metric_ranking(metrics)}\n{statistics_note(results)}\n"
+                f"{hypothesis_verdict_note(metrics, context.hypothesis, results.get('per_seed'))}\n\n"
                 f"Analysis and Conclusions:\n{json.dumps(analysis.get('conclusions', []), indent=2, default=str)[:1000]}\n"
                 f"Limitations:\n{json.dumps(analysis.get('limitations', []), indent=2, default=str)[:600]}\n"
                 f"{data_source_note(results)}")

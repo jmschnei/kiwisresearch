@@ -303,6 +303,12 @@ def test_metrics_prefer_results_json():
     assert EngineerAgent._extract_metrics("RESULTS_JSON: {'mae_rf': 0.03, 'n': 2}") == {"mae_rf": 0.03, "n": 2.0}
 
 
+def _seeds(**metrics):
+    """SEED_RESULTS lines for 3 seeds with the given (constant) metrics: a good run repeats over seeds."""
+    import json as _json
+    return "".join(f"SEED_RESULTS: {_json.dumps({'seed': i, **metrics})}\n" for i in range(3))
+
+
 class _Sandbox:
     def __init__(self, outcomes):
         self.outcomes, self.codes = list(outcomes), []
@@ -312,7 +318,7 @@ class _Sandbox:
         self.codes.append(code)
         ok = self.outcomes.pop(0)
         return ExecutionResult(status=ExecutionStatus.SUCCESS if ok else ExecutionStatus.FAILED,
-                               stdout='RESULTS_JSON: {"acc": 0.9}' if ok else "", stderr="" if ok else "NameError: x")
+                               stdout=_seeds(acc=0.9) + 'RESULTS_JSON: {"acc": 0.9}' if ok else "", stderr="" if ok else "NameError: x")
 
 
 class _Coder:
@@ -451,7 +457,7 @@ def test_data_source_reaches_analyst_and_writer():
 
         async def execute_python(self, code, filename="experiment.py"):
             return ExecutionResult(status=ExecutionStatus.SUCCESS,
-                                   stdout="DATA_SOURCE: ESOL (https://example.org/delaney.csv)\nmae: 0.5\n")
+                                   stdout="DATA_SOURCE: ESOL (https://example.org/delaney.csv)\nmae: 0.5\n" + _seeds(mae=0.5))
 
     state, llm = PipelineState(research_topic="t"), _Scripted("```python\nprint(1)\n```", '{"conclusions": ["c"]}')
     asyncio.run(EngineerAgent(llm_provider=llm, model_config=ModelConfig(model_name="m"), sandbox=NetSandbox([])).execute(state))
@@ -491,7 +497,7 @@ def test_failed_download_gets_another_try_when_online():
                             "DATA_SOURCE: ESOL https://x/delaney.csv\nmae: 0.5\n"]
 
         async def execute_python(self, code, filename="experiment.py"):
-            return ExecutionResult(status=ExecutionStatus.SUCCESS, stdout=self.outputs.pop(0))
+            return ExecutionResult(status=ExecutionStatus.SUCCESS, stdout=self.outputs.pop(0) + _seeds(mae=0.5))
 
     llm, state = _Coder(), PipelineState(research_topic="t")
     out = asyncio.run(EngineerAgent(llm_provider=llm, model_config=ModelConfig(model_name="m"), sandbox=Net()).execute(state))
@@ -577,7 +583,7 @@ def test_online_engineer_asks_once_for_real_data():
 
         async def execute_python(self, code, filename="experiment.py"):
             self.runs += 1
-            return ExecutionResult(status=ExecutionStatus.SUCCESS, stdout="DATA_SOURCE: synthetic\nmae: 0.5\n")
+            return ExecutionResult(status=ExecutionStatus.SUCCESS, stdout="DATA_SOURCE: synthetic\nmae: 0.5\n" + _seeds(mae=0.5))
 
     llm, sandbox = _Coder(), Net()
     asyncio.run(EngineerAgent(llm_provider=llm, model_config=ModelConfig(model_name="m"), sandbox=sandbox).execute(PipelineState(research_topic="t")))
@@ -609,7 +615,7 @@ def test_engineer_asks_once_when_all_methods_are_identical():
         async def execute_python(self, code, filename="experiment.py"):
             self.runs += 1
             return ExecutionResult(status=ExecutionStatus.SUCCESS,
-                                   stdout='RESULTS_JSON: {"mae_proposed": 0.61, "mae_baseline": 0.61}')
+                                   stdout=_seeds(mae_proposed=0.61, mae_baseline=0.61) + 'RESULTS_JSON: {"mae_proposed": 0.61, "mae_baseline": 0.61}')
 
     llm, sandbox, state = _Coder(), Same(), PipelineState(research_topic="t")
     asyncio.run(EngineerAgent(llm_provider=llm, model_config=ModelConfig(model_name="m"), sandbox=sandbox).execute(state))
@@ -643,3 +649,45 @@ def test_data_source_identified_from_printed_columns():
     assert engineer._data_sources("DATA_SOURCE: synthetic\n" + out) == ["synthetic"]  # the script's own line wins
     assert engineer._data_sources("columns: smiles, label") == []  # two loose words are not evidence
     assert engineer._data_sources("['SMILES', 'label']")[0].startswith("lab/two")  # exact list repr is
+
+
+def test_truncated_and_looping_writer_reply_is_recovered():
+    """A real writer reply hit the token limit inside a loop: the JSON never closed and one paragraph repeated."""
+    from kiwis.agents.parsing import clean_repetition, extract_json, normalize_paper
+    loop = "The evaluation will provide insights into the method.\n\n"
+    reply = ('Here is the paper:\n```json\n{"title": "T: A Proposal", "abstract": "We propose X.", "sections": '
+             '{"introduction": "GNNs matter.\\n\\n' + loop.replace("\n", "\\n") * 30 + 'The proposed method will be ev')
+    paper = normalize_paper(extract_json(reply))
+    assert paper["title"] == "T: A Proposal" and paper["abstract"] == "We propose X."
+    assert paper["sections"]["introduction"] == "GNNs matter.\n\nThe evaluation will provide insights into the method."
+    assert extract_json('{"a": 1, "b": "x') == {"a": 1, "b": "x"} and extract_json('{"a": 1, "b":') == {"a": 1}
+    assert extract_json("no json here") is None
+    assert clean_repetition("Ends with LaTeX. \\end{itemize}") == "Ends with LaTeX. \\end{itemize}"
+
+
+def test_a_broken_improvement_does_not_lose_a_working_run():
+    """A real run: the script worked, the request for seeds produced one that imported `requests` and failed."""
+    from kiwis.agents.engineer_agent import EngineerAgent
+    from kiwis.execution.sandbox import ExecutionResult, ExecutionStatus
+    from kiwis.orchestrator.pipeline import PipelineState
+
+    class Box:
+        network_enabled = False
+
+        def __init__(self):
+            self.runs = 0
+
+        async def execute_python(self, code, filename="experiment.py"):
+            self.runs += 1
+            if self.runs == 1:
+                return ExecutionResult(status=ExecutionStatus.SUCCESS, stdout='RESULTS_JSON: {"mae_proposed": 0.5}')
+            return ExecutionResult(status=ExecutionStatus.FAILED, stdout="", stderr="ModuleNotFoundError: requests")
+
+    llm, box, state = _Coder(), Box(), PipelineState(research_topic="t")
+    out = asyncio.run(EngineerAgent(llm_provider=llm, model_config=ModelConfig(model_name="m"), sandbox=box).execute(state))
+    results = state.execution_results
+    assert box.runs >= 2 and out.data["experiment_status"] == "completed_after_debug"
+    assert results["metrics"] == {"mae_proposed": 0.5} and "kept_earlier_run" in results
+    assert state.artifacts["experiment_code"] == "print('v1')\n"  # the code of the run that worked
+    assert all("SIMPLIFY" not in p for p in llm.prompts[:2])  # no "simplify" demand for a script that works
+    assert "`requests` package is NOT installed" in EngineerAgent(sandbox=type("N", (), {"network_enabled": True})()).system_prompt()

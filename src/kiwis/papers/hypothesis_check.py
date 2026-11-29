@@ -44,6 +44,8 @@ def verdict_sentence(hypothesis: str, verdict: str, detail: str = "") -> str:
         "inconclusive": f"The experiment did not distinguish the methods, so it neither supports nor refutes the "
                         f"hypothesis that {h}{detail}.",
         "mixed": f"The experiment supports the hypothesis that {h} only partially{detail}.",
+        "not_significant": f"The proposed method was better on average, but not significantly, so the experiment does "
+                           f"not establish the hypothesis that {h}{detail}.",
         "untested": f"The hypothesis that {h} remains untested, because the experiment produced no results.",
     }[verdict]
 

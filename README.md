@@ -259,10 +259,11 @@ the real public dataset of the plan (direct CSV/ZIP URLs, `fetch_openml`, ...), 
 `DATA_SOURCE:` line; the analyst and the writer only describe the data that line reports. Packages still cannot be
 installed.
 
-Before writing code, the engineer then searches for real datasets (`dataset_discovery: true`, default). It looks the
-plan's dataset names and the topic keywords up in the OpenML catalogue and in the Hugging Face Hub (only datasets with
-CSV files, since the sandbox has no pyarrow), with no API keys. Every candidate is checked first: the OpenML feature list
-is read, or the first bytes of the Hugging Face file are downloaded and parsed. Only checked candidates go into the
+Before writing code, the engineer then searches for real datasets (`dataset_discovery: true`, default). It asks its
+model for well-known benchmark names for the hypothesis and looks those, the plan's dataset names and pairs of topic
+keywords up in the OpenML catalogue and in the Hugging Face Hub (only CSV files with at least one numeric column, since
+the sandbox has no pyarrow), with no API keys. Every candidate is checked first: the OpenML feature list is read, or the
+first bytes of the Hugging Face file are downloaded and parsed. Only checked candidates go into the
 engineer's prompt, together with their real column names and the exact loading code. They are also recorded in
 `execution_results.dataset_candidates`. If the search fails, the engineer works as before.
 
