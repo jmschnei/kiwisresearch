@@ -45,7 +45,8 @@ def test_ideation_with_llm_sets_hypothesis():
     assert out.state.name == "COMPLETED"
     assert state.hypothesis == "H1"
     assert state.research_topic == "graphs"  # topic must not be overwritten
-    assert llm.calls == 1
+    # "H1" is not a comparison: one reformulation request (+ its reformat retry), then the original is kept
+    assert llm.calls == 3 and out.data["hypothesis_form"] == "not_comparative"
 
 
 def test_all_agents_run_with_llm():

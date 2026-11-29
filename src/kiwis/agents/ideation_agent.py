@@ -5,6 +5,8 @@ Analyzes literature gaps and proposes novel, viable research questions.
 
 from __future__ import annotations
 
+import re
+
 from .base import AgentContext, AgentOutput, AgentState, BaseAgent
 from ..models.defaults import DEFAULT_MODEL
 from .parsing import extract_json
@@ -22,13 +24,23 @@ class IdeationAgent(BaseAgent):
 
 Your task is to analyze gaps in the literature and propose concrete, testable hypotheses.
 
+Every hypothesis must be ONE comparison that a single experiment can confirm or refute:
+"<proposed method> achieves better <metric> than <baseline> on <dataset or task>".
+  Example of the FORM only (another field; do not copy it): "Label smoothing gives higher top-1 accuracy than plain
+  cross-entropy for a ResNet-18 on CIFAR-10."
+  Bad (not testable as a comparison): "Models with different embeddings exhibit varying performance", "We explore
+  whether attention helps", "Attention can be useful".
+Write hypotheses about the research domain below, with methods, baselines and datasets from that domain.
+The baseline must be a concrete, standard method, and the metric a standard one (MAE, RMSE, accuracy, F1, ROC-AUC...).
+
 For each hypothesis you generate, include:
 1. **Title**: Clear, specific title (10-20 words)
-2. **Hypothesis**: One-sentence statement of the research claim
-3. **Motivation**: Why this gap matters (cite prior work)
-4. **Feasibility**: What datasets/methods make it testable
-5. **Novelty**: How it differs from existing approaches
-6. **Risk Level**: Low / Medium / High
+2. **Hypothesis**: the one-sentence comparison above
+3. **proposed_method, baseline, metric, dataset**: the four parts of the comparison
+4. **Motivation**: Why this gap matters (cite prior work)
+5. **Feasibility**: What datasets/methods make it testable
+6. **Novelty**: How it differs from existing approaches
+7. **Risk Level**: Low / Medium / High
 
 Respond in structured JSON format:
 ```json
@@ -36,7 +48,11 @@ Respond in structured JSON format:
   "hypotheses": [
     {
       "title": "...",
-      "hypothesis": "...",
+      "hypothesis": "<proposed method> achieves better <metric> than <baseline> on <dataset>",
+      "proposed_method": "...",
+      "baseline": "...",
+      "metric": "...",
+      "dataset": "...",
       "motivation": "...",
       "feasibility": "...",
       "novelty": "...",
@@ -98,22 +114,87 @@ Identify research gaps and propose hypotheses. Generate 3-5 novel hypotheses."""
                 "rationale": "Extracted from LLM output"
             }
 
-        # Update context with top hypothesis
+        # Update context with the top hypothesis, in the testable "A beats B on M" form
         hypotheses = [h for h in data.get("hypotheses", []) if isinstance(h, dict)]
+        form = "none"
         if hypotheses:
             idx = data.get("top_hypothesis_index", 0)
             # small models sometimes return an out-of-range or non-integer index
             top = hypotheses[idx] if isinstance(idx, int) and 0 <= idx < len(hypotheses) else hypotheses[0]
-            context.hypothesis = top.get("hypothesis", "")
+            context.hypothesis, form = await self._comparative(top, hypotheses, context)
 
         self.state = AgentState.COMPLETED
         self.output = AgentOutput(
             agent_name=self.name,
             state=AgentState.COMPLETED,
-            data={"hypotheses": data.get("hypotheses", []), "rationale": data.get("rationale", "")},
+            data={"hypotheses": data.get("hypotheses", []), "rationale": data.get("rationale", ""),
+                  "selected_hypothesis": context.hypothesis, "hypothesis_form": form},
             metadata={"model": getattr(self._model_config, 'model_name', 'unknown') if self._model_config else 'n/a'},
         )
         return self.output
+
+    REFORMULATE_PROMPT = """Rewrite this research hypothesis as ONE comparison that a single experiment can confirm or
+refute: "<proposed method> achieves better <metric> than <baseline> on <dataset or task>". Keep its idea; pick a
+concrete standard baseline and metric if it names none.
+
+Research domain: {topic}
+Hypothesis: {hypothesis}
+
+Reply with ONLY {{"hypothesis": "...", "proposed_method": "...", "baseline": "...", "metric": "...", "dataset": "..."}}"""
+
+    async def _comparative(self, top: dict, hypotheses: list[dict], context: AgentContext) -> tuple[str, str]:
+        """(hypothesis text, how it was obtained). A hypothesis must compare a proposed method with a baseline, or no
+        experiment can confirm it and the computed verdict (proposed vs. best baseline) does not apply. Order: the
+        top one if comparative, another comparative one from the list, one built from the top's structured fields,
+        a reformulation by the model; else the top one unchanged ("not_comparative")."""
+        text = str(top.get("hypothesis") or "").strip()
+        if is_comparative(text):
+            return text, "comparative"
+        for h in hypotheses:
+            if is_comparative(str(h.get("hypothesis") or "")):
+                return str(h["hypothesis"]).strip(), "comparative_alternative"
+        built = from_parts(top)
+        if built:
+            return built, "built_from_fields"
+        if self._llm and text:
+            from ..models.base import ChatMessage, ModelConfig
+            from .parsing import chat_json
+            config = self._model_config or ModelConfig(model_name=DEFAULT_MODEL, temperature=0.3)
+            prompt = self.REFORMULATE_PROMPT.format(topic=context.research_topic, hypothesis=text)
+            try:
+                _, data = await chat_json(self._llm, [ChatMessage(role="user", content=prompt)], config,
+                                          required=("hypothesis",))
+            except Exception:  # noqa: BLE001 - keep the original hypothesis
+                data = None
+            if isinstance(data, dict):
+                new = str(data.get("hypothesis") or "").strip()
+                if is_comparative(new):
+                    return new, "reformulated"
+                built = from_parts(data)
+                if built:
+                    return built, "reformulated"
+        return text, "not_comparative"
+
+
+_COMPARISON = re.compile(r"\b(?:than|outperform(?:s|ed)?|surpass(?:es)?|compared\s+(?:to|with)|relative\s+to|"
+                         r"versus|vs\.?|over\s+(?:a|an|the)\b)", re.IGNORECASE)
+_VAGUE = re.compile(r"\b(?:varying|vary|varies|explore|explores|investigate|investigates|examine|study|studies|"
+                    r"different\s+\w+\s+(?:exhibit|show|have))\b", re.IGNORECASE)
+
+
+def is_comparative(hypothesis: str) -> bool:
+    """A testable comparison ("A achieves lower MAE than B") rather than a vague claim ("... varying performance")."""
+    return bool(hypothesis and len(hypothesis) >= 20 and _COMPARISON.search(hypothesis) and not _VAGUE.search(hypothesis))
+
+
+def from_parts(h: dict) -> str:
+    """The comparison built from structured fields, if the proposed method and the baseline are both given."""
+    parts = {k: str(h.get(k) or "").strip().rstrip(".") for k in ("proposed_method", "baseline", "metric", "dataset")}
+    if not parts["proposed_method"] or not parts["baseline"] or parts["proposed_method"].lower() == parts["baseline"].lower():
+        return ""
+    metric = f"better {parts['metric']}" if parts["metric"] else "better performance"
+    dataset = f" on {parts['dataset']}" if parts["dataset"] else ""
+    return f"{parts['proposed_method'][:1].upper()}{parts['proposed_method'][1:]} achieves {metric} than {parts['baseline']}{dataset}."
 
 
 def _hypothesis_from_text(text: str) -> str:

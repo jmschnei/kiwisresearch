@@ -1,0 +1,74 @@
+"""Generated hypotheses must be testable comparisons ("A achieves better M than B on D")."""
+
+import asyncio
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent.parent.parent / "src"))
+
+from kiwis.agents.ideation_agent import IdeationAgent, from_parts, is_comparative
+from kiwis.models.base import ChatMessage, ModelConfig
+from kiwis.orchestrator.pipeline import PipelineState
+
+VAGUE = "Graph neural networks initialized with different node embedding algorithms exhibit varying performance."
+GOOD = "A graph attention network achieves lower MAE than a random forest on ESOL."
+
+
+def test_is_comparative():
+    assert is_comparative(GOOD)
+    assert is_comparative("GNNs with attention outperform those without attention in predicting molecular properties.")
+    assert is_comparative("Attention improves accuracy compared to traditional GNNs.")
+    assert not is_comparative(VAGUE)
+    assert not is_comparative("The use of attention mechanisms improves molecular property prediction accuracy.")
+    assert not is_comparative("We explore whether attention is better than pooling.")
+    assert not is_comparative("")
+
+
+def test_from_parts():
+    assert from_parts({"proposed_method": "a GAT", "baseline": "a random forest", "metric": "MAE", "dataset": "ESOL."}) \
+        == "A GAT achieves better MAE than a random forest on ESOL."
+    assert from_parts({"proposed_method": "GAT", "baseline": ""}) == ""
+    assert from_parts({"proposed_method": "GAT", "baseline": "gat"}) == ""
+
+
+class _LLM:
+    def __init__(self, *replies):
+        self.replies, self.prompts = list(replies), []
+
+    async def chat(self, messages, config):
+        self.prompts.append(messages[-1].content)
+        return ChatMessage("assistant", self.replies.pop(0))
+
+
+def _run(*replies):
+    llm, state = _LLM(*replies), PipelineState(research_topic="molecules")
+    out = asyncio.run(IdeationAgent(llm_provider=llm, model_config=ModelConfig(model_name="m")).execute(state))
+    return state, out, llm
+
+
+def _reply(*hyps, top=0):
+    return json.dumps({"hypotheses": list(hyps), "top_hypothesis_index": top})
+
+
+def test_selection_order():
+    state, out, llm = _run(_reply({"hypothesis": GOOD}))
+    assert state.hypothesis == GOOD and out.data["hypothesis_form"] == "comparative" and len(llm.prompts) == 1
+
+    state, out, _ = _run(_reply({"hypothesis": VAGUE}, {"hypothesis": GOOD}))
+    assert state.hypothesis == GOOD and out.data["hypothesis_form"] == "comparative_alternative"
+
+    state, out, _ = _run(_reply({"hypothesis": VAGUE, "proposed_method": "Node2vec initialization",
+                                 "baseline": "random initialization", "metric": "RMSE", "dataset": "FreeSolv"}))
+    assert state.hypothesis == "Node2vec initialization achieves better RMSE than random initialization on FreeSolv."
+    assert out.data["hypothesis_form"] == "built_from_fields"
+
+
+def test_reformulation_and_fallback():
+    state, out, llm = _run(_reply({"hypothesis": VAGUE}), json.dumps({"hypothesis": GOOD}))
+    assert state.hypothesis == GOOD and out.data["hypothesis_form"] == "reformulated"
+    assert VAGUE in llm.prompts[1] and "<proposed method> achieves better" in llm.prompts[1]
+
+    # the reformulation is still vague (twice: answer + reformat retry): the original is kept and flagged
+    state, out, _ = _run(_reply({"hypothesis": VAGUE}), json.dumps({"hypothesis": VAGUE}))
+    assert state.hypothesis == VAGUE and out.data["hypothesis_form"] == "not_comparative"
