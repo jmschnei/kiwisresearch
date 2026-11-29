@@ -1,0 +1,77 @@
+"""The paper must name the dataset the experiment really used, not the one the hypothesis guessed."""
+
+import asyncio
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent.parent.parent / "src"))
+
+from kiwis.papers.dataset_check import (dataset_mismatch, fix_dataset_mentions, hypothesis_dataset, mismatch_note,
+                                        used_dataset)
+
+HYP = "GCNs achieve better MAE than traditional graph-based methods on Molecular Projections dataset"
+RESULTS = {"status": "success", "data_sources": ["HUBioDataLab/esol (verified dataset)"],
+           "dataset_candidates": [{"name": "HUBioDataLab/esol (esol.csv)", "matched": "ESOL"},
+                                  {"name": "lab/freesolv (freesolv.csv)", "matched": "FreeSolv"}]}
+
+
+def test_hypothesis_dataset():
+    assert hypothesis_dataset(HYP) == "Molecular Projections"
+    assert hypothesis_dataset("A GAT achieves lower MAE than a random forest on molecular descriptors of ESOL.") == "ESOL"
+    assert hypothesis_dataset("X beats Y on the QM9 benchmark.") == "QM9"
+    for vague in ("X improves accuracy on unseen datasets.", "X helps on molecular property prediction tasks.",
+                  "Sampling for graph neural networks in predicting molecular properties.", ""):
+        assert hypothesis_dataset(vague) is None
+
+
+def test_used_dataset():
+    assert used_dataset(RESULTS) == "ESOL"  # the search name of the verified candidate
+    assert used_dataset({"data_sources": ["Delaney solubility (https://x.org/a.csv)"]}) == "Delaney solubility"
+    assert used_dataset({"data_sources": ["synthetic"]}) == "synthetic data"
+    assert used_dataset({}) is None
+
+
+def test_mismatch():
+    assert dataset_mismatch(HYP, RESULTS) == ("Molecular Projections", "ESOL")
+    assert dataset_mismatch("A beats B on ESOL.", RESULTS) is None  # the same dataset
+    assert dataset_mismatch("A beats B on HUBioDataLab/esol.", RESULTS) is None
+    assert "was NOT used" in mismatch_note(HYP, RESULTS) and mismatch_note("A beats B on ESOL.", RESULTS) == ""
+
+
+def test_fix_only_where_the_paper_describes_its_experiment():
+    paper = {"title": "GCNs on the Molecular Projections dataset",
+             "abstract": "We evaluate GCNs on the Molecular Projections dataset. Results follow.",
+             "sections": {"introduction": "Molecular Projections is popular (prior work).",
+                          "related_work": "Others used Molecular-Projections.",
+                          "experiments": "We train on molecular projections data splits.",
+                          "conclusion": "On Molecular Projections, the GCN lost."}}
+    fixes = fix_dataset_mentions(paper, HYP, RESULTS)
+    assert paper["title"] == "GCNs on the ESOL dataset"
+    assert paper["abstract"] == "We evaluate GCNs on the ESOL dataset. Results follow."
+    assert paper["sections"]["experiments"] == "We train on the ESOL dataset data splits."
+    assert paper["sections"]["conclusion"] == "On the ESOL dataset, the GCN lost."
+    assert paper["sections"]["introduction"] == "Molecular Projections is popular (prior work)."  # untouched
+    assert paper["sections"]["related_work"] == "Others used Molecular-Projections."
+    assert {f["section"] for f in fixes} == {"title", "abstract", "experiments", "conclusion"}
+    assert fix_dataset_mentions(paper, "A beats B on ESOL.", RESULTS) == []
+
+
+def test_writer_gets_the_note_and_fixes_the_paper(tmp_path):
+    from kiwis.agents import WriterAgent
+    from kiwis.models.base import ChatMessage, ModelConfig
+    from kiwis.orchestrator.pipeline import PipelineState
+    prompts = []
+
+    class LLM:
+        async def chat(self, messages, config):
+            prompts.append(messages[-1].content)
+            return ChatMessage("assistant", json.dumps({"title": "T", "abstract": "Tested on Molecular Projections dataset.",
+                                                        "sections": {"results": "R"}}))
+
+    state = PipelineState(research_topic="t", hypothesis=HYP)
+    state.execution_results = {**RESULTS, "metrics": {"test_mae_proposed": 0.8, "test_mae_baseline_rf": 0.66}}
+    asyncio.run(WriterAgent(llm_provider=LLM(), model_config=ModelConfig(model_name="m"), output_dir=tmp_path).execute(state))
+    content = state.paper_draft["content"]
+    assert 'the hypothesis names "Molecular Projections", but the experiment used ESOL' in prompts[0]
+    assert content["abstract"] == "Tested on the ESOL dataset." and content["dataset_fixes"][0]["with"] == "ESOL"

@@ -231,3 +231,19 @@ def test_csv_sample_needs_a_numeric_column():
     assert cols == ["SMILES", "Question", "Answer"] and numeric == []
     cols, numeric = csv_sample(b"smiles,logS,note\nCCO,-0.77,a\nC,1e-3,\nCCC,-1.2,b\nCC", "esol.csv")  # last line cut
     assert numeric == ["logS"]
+
+
+def test_hub_hits_must_match_the_dataset_name_not_the_author():
+    async def get(url, max_bytes=None):
+        if "data/list" in url:
+            return json.dumps({"data": {"dataset": []}}).encode()
+        if "api/datasets?search=" in url:
+            return json.dumps([{"id": "Davis/Swahili-tweet-sentiment"}, {"id": "lab/davis"}]).encode()
+        if "api/datasets/lab/davis" in url:
+            return json.dumps({"siblings": [{"rfilename": "davis.csv", "size": 900}]}).encode()
+        if url.endswith("davis.csv"):
+            return b"drug,target,affinity\nD1,T1,5.0\n"
+        raise AssertionError(f"unexpected url {url}")
+
+    found = asyncio.run(DatasetFinder(get=get)({}, names=["davis"]))
+    assert [c.name for c in found] == ["lab/davis (davis.csv)"]

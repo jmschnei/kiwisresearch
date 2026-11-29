@@ -289,6 +289,10 @@ class DatasetFinder:
                 ds_id = hit.get("id", "")
                 if not ds_id or ds_id in seen or hit.get("gated") or hit.get("private") or hit.get("disabled"):
                     continue
+                # the Hub search also matches the author ("davis" -> Davis/Swahili-tweet-sentiment): the term must be
+                # in the dataset's own name
+                if re.sub(r"[^a-z0-9]", "", term.lower()) not in re.sub(r"[^a-z0-9]", "", ds_id.split("/")[-1].lower()):
+                    continue
                 seen.add(ds_id)
                 candidate = await self._verify_hf(ds_id, term)
                 if candidate:

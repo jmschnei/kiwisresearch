@@ -192,7 +192,8 @@ split, print the metrics and the RESULTS_JSON line, and save at least one PNG fi
             return ""
         self._candidates = list(candidates)
         context.execution_results["dataset_candidates"] = [
-            {"name": c.name, "source": c.source, "url": c.url, "rows": c.rows, "columns": len(c.columns)}
+            {"name": c.name, "source": c.source, "url": c.url, "rows": c.rows, "columns": len(c.columns),
+             "matched": c.matched}
             for c in candidates]
         return format_candidates(candidates)
 
