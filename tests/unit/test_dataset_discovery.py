@@ -13,7 +13,7 @@ from kiwis.models.base import ChatMessage, ModelConfig
 
 
 def _entry(did, name, rows=1000, version=1):
-    return {"did": did, "name": name, "version": version,
+    return {"did": did, "name": name, "version": version, "file_id": did * 100,
             "quality": [{"name": "NumberOfInstances", "value": f"{rows}.0"}]}
 
 
@@ -44,6 +44,8 @@ def test_single_keywords_are_not_searched():
             return json.dumps({"data": {"dataset": [_entry(9, "graph-inference")]}}).encode()
         if "data/features/9" in url:
             return json.dumps({"data_features": {"feature": [{"name": "x"}]}}).encode()
+        if "data/get_csv/900" in url:
+            return b"x\n1\n"
         if "api/datasets?search=" in url:
             return b"[]"
         raise AssertionError(url)
@@ -82,6 +84,9 @@ def _fake_web(fail_hf_file=False):
                 {"name": "smiles"}, {"name": "logS", "is_target": "true"}, {"name": "row", "is_row_identifier": "true"}]}}).encode()
         if "data/features" in url:
             raise RuntimeError("HTTP 404")  # unverifiable -> dropped
+        if "data/get_csv/200" in url:  # OpenML's CSV export of dataset 2: the columns as loaded
+            assert max_bytes
+            return b"smiles,logS,row\nCCO,-0.77,1\n"
         if "api/datasets?search=" in url:
             return json.dumps([{"id": "lab/esol"}, {"id": "lab/gated", "gated": "auto"}]).encode()
         if "api/datasets/lab/esol" in url:
@@ -103,12 +108,13 @@ def test_finder_returns_only_verified_candidates():
     found = asyncio.run(DatasetFinder(get=get)({"datasets": [{"name": "ESOL"}]}, "aqueous solubility"))
     assert [c.source for c in found] == ["openml", "huggingface"]
     openml, hf = found
-    assert "data_id=2" in openml.load and openml.columns == ["smiles", "logS"] and openml.target == "logS"
+    assert openml.load.endswith('pd.read_csv("https://www.openml.org/data/get_csv/200", na_values=["?"])  # missing values are "?"')
+    assert openml.columns == ["smiles", "logS", "row"] and openml.target == "logS" and "fetch_openml" not in openml.load
     assert hf.url.endswith("/lab/esol/resolve/main/train.csv") and hf.columns == ["smiles", "logS"]
     assert "license: mit" in hf.note and "test.csv" in hf.note and "big.csv" not in hf.note
     assert not any("gated" in u for u in urls)
     text = format_candidates(found)
-    assert "VERIFIED DATASETS" in text and "fetch_openml(data_id=2" in text and 'pd.read_csv("https://' in text
+    assert "VERIFIED DATASETS" in text and "data/get_csv/200" in text and 'pd.read_csv("https://' in text
 
     get, _ = _fake_web(fail_hf_file=True)
     found = asyncio.run(DatasetFinder(get=get)({"datasets": [{"name": "ESOL"}]}))
@@ -131,7 +137,7 @@ class _Net:
     async def execute_python(self, code, filename="experiment.py"):
         from kiwis.execution.sandbox import ExecutionResult, ExecutionStatus
         self.runs += 1
-        seeds = "".join(f'SEED_RESULTS: {{"seed": {i}, "mae": 0.5}}\n' for i in range(3))
+        seeds = "".join(f'SEED_RESULTS: {{"seed": {i}, "mae": {0.5 + i / 100}}}\n' for i in range(3))
         return ExecutionResult(status=ExecutionStatus.SUCCESS, stdout=self.stdout + seeds)
 
 
@@ -247,3 +253,67 @@ def test_hub_hits_must_match_the_dataset_name_not_the_author():
 
     found = asyncio.run(DatasetFinder(get=get)({}, names=["davis"]))
     assert [c.name for c in found] == ["lab/davis (davis.csv)"]
+
+
+def test_headerless_files_are_rejected():
+    """A real SST-2 TSV has no header: its first row (label, a printed array, a sentence) became the column names."""
+    from kiwis.execution.dataset_discovery import headerless
+    assert headerless(["1", "[4.4510115e-04 9.9955493e-01]", "tways smartly through heroines' transcendent stages"])
+    assert not headerless(["reviewerName", "overall", "reviewText", "Unnamed: 0", "2019 value"])
+
+
+def test_long_column_lists_show_the_tail_and_the_label():
+    """KDD Cup 1999 has 43 columns, the label ("target", "attack_type") last; with only the first 30 shown the script
+    guessed df['label'], got a KeyError and fell back to synthetic data."""
+    from kiwis.execution.dataset_discovery import DatasetCandidate, label_columns
+    cols = [f"f{i}" for i in range(41)] + ["target", "attack_type"]
+    block = format_candidates([DatasetCandidate(source="huggingface", name="Pakapak/kdd_cup_1999 (kdd_df.csv)",
+                                                load="df = pd.read_csv(u)", columns=cols, url="u")])
+    assert "target, attack_type" in block and "likely label column(s): target, attack_type" in block
+    assert "f0," in block and "(13 more)" in block
+    assert label_columns(["Class", "x", "income"]) == ["Class", "income"]
+
+
+def test_engineer_is_told_when_the_real_data_loaded_but_the_code_after_it_failed():
+    from kiwis.agents.engineer_agent import EngineerAgent
+    from kiwis.execution.dataset_discovery import DatasetCandidate
+    from kiwis.execution.sandbox import ExecutionResult, ExecutionStatus
+    cols = ["duration", "protocol_type", "target", "attack_type"]
+    agent = EngineerAgent(sandbox=type("N", (), {"network_enabled": True})())
+    agent._asked_for_real_data, agent._datasets_block = False, "VERIFIED DATASETS ..."
+    agent._candidates = [DatasetCandidate(source="huggingface", name="Pakapak/kdd_cup_1999 (kdd_df.csv)", load="",
+                                          columns=cols)]
+    out = (f"Columns: {cols}\nFailed to load KDD Cup 1999 dataset: 'label'\nSynthetic dataset shape: (10000, 20)\n"
+           "DATA_SOURCE: synthetic\n")
+    problem = agent._problem(ExecutionResult(status=ExecutionStatus.SUCCESS, stdout=out))
+    assert "LOADED" in problem and "Failed to load KDD Cup 1999 dataset: 'label'" in problem
+    assert "the label is probably target, attack_type" in problem
+
+
+def test_capped_get_stops_reading_when_range_is_ignored(monkeypatch):
+    """The OpenML CSV export ignores Range and sends the whole file: reading must stop at max_bytes."""
+    import httpx
+    sent = []
+
+    class Body(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for _ in range(1000):
+                sent.append(1)
+                yield b"x" * 1000
+
+    class Transport(httpx.AsyncBaseTransport):  # MockTransport reads the whole body first; this one streams
+        async def handle_async_request(self, request):
+            return httpx.Response(200, stream=Body())
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(transport=Transport(), **kw))
+    data = asyncio.run(DatasetFinder()._get("https://example.org/big.csv", max_bytes=5000))
+    assert len(data) == 5000 and len(sent) < 50
+
+
+def test_partial_matches_keep_one_dataset_per_family():
+    """"KDD-CUP" matched KDDCup09_appetency, _churn and _upselling, which filled 3 of 4 places."""
+    cat = [{"name": n, "did": i, "version": 1} for i, n in
+           enumerate(["KDDCup09_appetency", "KDDCup09_churn", "KDDCup09_upselling", "kddcup"])]
+    names = [e["name"] for e in openml_matches(cat, ["KDD-CUP", "kddcup09"], limit=4)]
+    assert names == ["kddcup", "KDDCup09_appetency"]

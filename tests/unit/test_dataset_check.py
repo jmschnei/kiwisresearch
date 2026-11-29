@@ -75,3 +75,26 @@ def test_writer_gets_the_note_and_fixes_the_paper(tmp_path):
     content = state.paper_draft["content"]
     assert 'the hypothesis names "Molecular Projections", but the experiment used ESOL' in prompts[0]
     assert content["abstract"] == "Tested on the ESOL dataset." and content["dataset_fixes"][0]["with"] == "ESOL"
+
+
+def test_used_dataset_is_the_loaded_datasets_name():
+    """Real runs: a search for "electricity-consumption" found OpenML "electricity"; "adult" and "adult_income_p"
+    were both candidates and the script loaded the second one."""
+    assert used_dataset({"data_sources": ["OpenML electricity dataset (id 151)"],
+                         "dataset_candidates": [{"name": "electricity (OpenML id 151, version 1)",
+                                                 "matched": "electricity-consumption"}]}) == "electricity"
+    assert used_dataset({"data_sources": ["adult_income_p (OpenML id 42104)"],
+                         "dataset_candidates": [{"name": "adult (OpenML id 179, version 1)", "matched": "adult"},
+                                                {"name": "adult_income_p (OpenML id 42104, version 1)",
+                                                 "matched": "income"}]}) == "adult_income_p"
+
+
+def test_trailing_data_is_replaced_with_the_name():
+    """"Census Data" became "the adult dataset Data" in a real title."""
+    results = {"data_sources": ["adult (OpenML id 179)"],
+               "dataset_candidates": [{"name": "adult (OpenML id 179, version 1)", "matched": "adult"}]}
+    paper = {"title": "Income Prediction from Census Data with Gradient Boosting",
+             "abstract": "Census data is public. We use Census data splits.", "sections": {}}
+    fix_dataset_mentions(paper, "GB achieves lower MAE than LR on Census data.", results)
+    assert paper["title"] == "Income Prediction from the adult dataset with Gradient Boosting"
+    assert paper["abstract"] == "The adult dataset is public. We use the adult dataset data splits."

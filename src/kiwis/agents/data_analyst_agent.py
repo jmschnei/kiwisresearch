@@ -58,6 +58,27 @@ def identical_variants(metrics: dict) -> list[str]:
     return [kind.upper() for kind, _ in compared]
 
 
+def proposed_copies(metrics: dict) -> list[str]:
+    """Methods whose results equal the proposed method's on every metric kind both report (e.g. "proposed" and
+    "baseline_lr" both RMSE 0.7116 and accuracy 0.4936): the proposed method is really that baseline."""
+    import math
+    by_method: dict[frozenset, dict] = {}
+    for (kind, _), values in _metric_groups(metrics).items():
+        for name, value in values.items():
+            by_method.setdefault(frozenset(_method_label(name, kind)), {})[kind] = value
+    proposed = [m for m in by_method if m & _PROPOSED]
+    if len(proposed) != 1:
+        return []
+    mine = by_method[proposed[0]]
+    copies = []
+    for method, values in by_method.items():
+        shared = set(values) & set(mine)
+        if method != proposed[0] and shared and all(
+                math.isclose(values[k], mine[k], rel_tol=1e-9, abs_tol=1e-12) for k in shared):
+            copies.append("_".join(sorted(method)) or "unnamed")
+    return copies
+
+
 _PROPOSED = {"proposed", "ours", "our"}
 _NOT_A_BASELINE = {"ablation", "ablated", "variant"}
 
@@ -95,7 +116,7 @@ def hypothesis_outcome(metrics: dict, hypothesis: str = "", runs: list | None = 
     ``proposed`` name, the method named in the ``hypothesis`` is taken as the proposed one when exactly one method
     matches. None when it cannot be told which value is the proposed method's."""
     import math
-    from .statistics import ALPHA, MIN_SEEDS, paired_test, paired_values
+    from .statistics import ALPHA, MIN_SEEDS, constant, paired_test, paired_values
     per_kind, tested = [], False
     for (kind, lower), values in _metric_groups(metrics).items():
         tokens = {n: set(re.split(r"[^a-z0-9]+", n.lower())) for n in values}
@@ -117,6 +138,10 @@ def hypothesis_outcome(metrics: dict, hypothesis: str = "", runs: list | None = 
         detail = f"{kind.upper()} proposed {p:.4g} vs. best baseline {b:.4g}, {'lower' if lower else 'higher'} is better"
         a_vals, b_vals = paired_values(runs or [], p_name, b_name)
         test = paired_test(a_vals, b_vals) if len(a_vals) >= MIN_SEEDS else None
+        if test is not None and constant(a_vals) and constant(b_vals):
+            # the seed changed nothing: one run repeated, no variance to test against
+            detail += f"; the {len(a_vals)} seeds gave identical results, so no significance test was possible"
+            test = None
         if test is not None:
             tested = True
             wins = sum(1 for x, y in zip(a_vals, b_vals) if (x < y if lower else x > y))
@@ -169,6 +194,10 @@ def statistics_note(results: dict) -> str:
         return ("Single run (no repetitions): there is no variance and no significance test; say so and do not claim "
                 "statistical significance.") if has_results(results) else ""
     n = max(s["n"] for s in stats.values())
+    if n > 1 and all(s["std"] <= 1e-9 * max(1.0, abs(s["mean"])) for s in stats.values()):
+        return (f"The {n} seeds gave IDENTICAL results on every metric (std 0): the seed did not change the data split "
+                "or the models, so this is effectively a single run, with no variance and no significance test. Say so "
+                "and do not claim statistical significance.")
     lines = [f"- {name}: {s['mean']:.4g} ± {s['std']:.2g} (n = {s['n']})" for name, s in stats.items()]
     return (f"Statistics over {n} seeds (computed from the per-seed results; authoritative; mean ± sample std):\n"
             + "\n".join(lines))

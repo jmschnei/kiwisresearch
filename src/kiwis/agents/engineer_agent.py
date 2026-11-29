@@ -12,7 +12,7 @@ import re
 from .base import AgentContext, AgentOutput, AgentState, BaseAgent
 from ..models.defaults import DEFAULT_MODEL
 from .parsing import extract_code, strip_thinking
-from .statistics import MIN_SEEDS, parse_seed_results, summarize
+from .statistics import MIN_SEEDS, parse_seed_results, seeds_vary, summarize
 
 logger = logging.getLogger(__name__)
 
@@ -30,9 +30,12 @@ Python script that runs the experiment, and you fix it when it fails.
 
 The script runs in a sandbox with these hard limits:
 {environment}
-- Available libraries ONLY: Python standard library, numpy, pandas, scipy, scikit-learn, matplotlib, seaborn.
-  There is no torch, tensorflow, jax, rdkit or torch_geometric, and packages cannot be installed (no pip):
-  implement models with numpy / scikit-learn.
+- Available libraries ONLY: Python standard library, numpy, pandas, scipy, scikit-learn.
+  There is no torch, tensorflow, jax, xgboost, lightgbm, rdkit or torch_geometric, and packages cannot be installed
+  (no pip): implement models with numpy / scikit-learn. If the hypothesis names a method that is not available, use
+  the closest available equivalent (XGBoost -> HistGradientBoostingClassifier/Regressor, CNN/LSTM/transformer ->
+  MLPClassifier/MLPRegressor, embeddings -> TfidfVectorizer + TruncatedSVD), say so in a comment, and still name its
+  metrics `..._proposed` / `..._baseline_<name>` so the comparison of the hypothesis is reported.
 - CPU only, limited memory, and a time limit of a few minutes: keep data small and training short.
 
 Script requirements:
@@ -48,7 +51,7 @@ Script requirements:
   for every seed and every method). Keep each repetition short: if time is tight use a smaller model or fewer epochs,
   never fewer than 3 seeds. Statistics over the seeds are computed by the system: do not compute p-values yourself.
 - At the end print exactly one line `RESULTS_JSON: {...}` with the mean of each metric over the seeds (flat JSON).
-- Save figures as PNG files in the current directory (use matplotlib.use("Agg")) and results to results.json.
+- Do not plot or save figures: they are not used, and plotting code only makes the script longer.
 - Never invent numbers: every reported value must be computed by the script.
 
 Answer with the complete script in ONE fenced code block that starts with a line containing only ```python, and
@@ -62,7 +65,8 @@ nothing else."""
     ONLINE = """- Internet access is available: use REAL public data. If the request lists VERIFIED DATASETS, use one of them with
   its exact loading code and column names. Otherwise get the dataset named in the plan (or the closest public
   equivalent), preferring sources you can address by name over guessed URLs:
-  * OpenML: sklearn.datasets.fetch_openml(name="...", version=1, as_frame=True, data_home="./data")
+  * OpenML: pandas.read_csv("https://www.openml.org/data/get_csv/<file id>", na_values=["?"]) (do NOT use
+    sklearn.datasets.fetch_openml: its ARFF parser fails in this sandbox)
   * direct files from stable hosts, read with pandas.read_csv(url): MoleculeNet/DeepChem CSVs under
     https://deepchemdata.s3-us-west-1.amazonaws.com/datasets/ (e.g. delaney-processed.csv, SAMPL.csv, lipo.csv,
     BBBP.csv, tox21.csv.gz), UCI files under https://archive.ics.uci.edu/, raw GitHub files of well-known repos.
@@ -72,9 +76,13 @@ nothing else."""
 - Right after loading, print the shape and `list(df.columns)`. Never guess column names: pick them from the printed
   columns (match by substring, e.g. the column whose name contains "measured" or "solubility"), or use the numeric
   columns directly.
+- Prepare real data defensively: encode a string target to integers (LabelEncoder); handle numeric and
+  string/categorical feature columns separately (ColumnTransformer: imputer for numbers, OrdinalEncoder for strings);
+  subsample large datasets to at most ~20000 rows right after loading (memory and time are limited).
 - If the data needs domain tooling that is not installed (e.g. SMILES parsing without rdkit), derive simple
   features with pandas/numpy (string lengths, character counts) or use the numeric columns the file already has.
-- If the download fails, print the error and fall back to synthetic data, and say so in DATA_SOURCE."""
+- If the download fails, print the error and fall back to synthetic data, and say so in DATA_SOURCE. Put only the
+  download in that try/except: an error in the preprocessing (e.g. a wrong column name) must be fixed, not hidden."""
 
     def __init__(self, llm_provider=None, model_config=None, sandbox=None, max_debug_iterations: int = 3,
                  dataset_finder=None):
@@ -109,6 +117,7 @@ nothing else."""
         self._asked_for_real_data = False
         self._asked_for_distinct_methods = False
         self._asked_for_seeds = False
+        self._asked_for_sane_metrics = False
         self._candidates = []
         plan = context.experiment_plan or {}
         metrics = [m.get("name") if isinstance(m, dict) else str(m) for m in (plan.get("metrics") or [])]
@@ -127,7 +136,7 @@ Baselines: {json.dumps((plan.get("baselines") or [])[:3], default=str)[:600]}
 Metrics to report: {json.dumps(metrics)}
 
 The script must: load or build the data, print DATA_SOURCE, implement the proposed method and the baseline(s), train, evaluate on a held-out
-split, print the metrics and the RESULTS_JSON line, and save at least one PNG figure."""
+split, print the metrics, the SEED_RESULTS lines and the RESULTS_JSON line (no figures)."""
         if self._datasets_block:
             prompt += "\n\n" + self._datasets_block
 
@@ -235,15 +244,22 @@ split, print the metrics and the RESULTS_JSON line, and save at least one PNG fi
             results["data_sources"] = sources
         if not ok:
             results["stderr"] = (result.stderr or result.error_traceback or "")[-5000:]
-        metrics = self._extract_metrics(result.stdout) if ok else {}
-        runs = parse_seed_results(result.stdout) if ok else []
-        if runs:  # repetitions over seeds: the reported metrics are the means computed here
-            stats = summarize(runs)
+        metrics, runs, stats = self._final_metrics(result.stdout) if ok else ({}, [], {})
+        if runs:
             results["per_seed"] = runs
             results["metric_stats"] = stats
-            metrics = {**metrics, **{name: s["mean"] for name, s in stats.items()}}
         if metrics:
             results["metrics"] = metrics
+
+    def _final_metrics(self, stdout: str) -> tuple[dict, list, dict]:
+        """(metrics, per-seed runs, stats). With repetitions over seeds the metrics are the means computed here plus
+        RESULTS_JSON, without loose printed lines: those are per-seed values ("Proposed MAE: 0.4956" of the last seed)
+        that _extract_metrics would add as extra metrics. Without seeds, _extract_metrics."""
+        runs = parse_seed_results(stdout)
+        if not runs:
+            return self._extract_metrics(stdout), [], {}
+        stats = summarize(runs)
+        return {**self._results_json(stdout), **{name: s["mean"] for name, s in stats.items()}}, runs, stats
 
     def _data_sources(self, stdout: str) -> list[str]:
         """The script's ``DATA_SOURCE:`` lines; without any, the verified dataset whose columns the script printed."""
@@ -278,6 +294,9 @@ split, print the metrics and the RESULTS_JSON line, and save at least one PNG fi
         sources = " ".join(self._data_sources(result.stdout))
         if self.network and not self._asked_for_real_data and (not sources or "synthetic" in sources.lower()):
             self._asked_for_real_data = True  # once: some topics have no public dataset, then synthetic data is fine
+            loaded = self._printed_candidate(result.stdout)
+            if loaded is not None:
+                return self._failed_after_load(loaded, result.stdout)
             if _DOWNLOAD_ERROR.search(result.stdout or ""):
                 return ("The script ran, but downloading the real data failed (see the script output), so it used "
                         "synthetic data. Internet access IS available: use a different, real public source.")
@@ -287,12 +306,50 @@ split, print the metrics and the RESULTS_JSON line, and save at least one PNG fi
             return ("The script ran on synthetic data, but internet access IS available. Use a real public dataset: the "
                     "one in the plan or the closest public equivalent for this hypothesis (keep the synthetic fallback "
                     "only for a failed download).")
-        return self._identical_problem(result) or self._seeds_problem(result)
+        return self._identical_problem(result) or self._implausible_problem(result) or self._seeds_problem(result)
+
+    def _implausible_problem(self, result) -> str | None:
+        """Once: metric values that point to a bug rather than a result (see ``implausible_metrics``)."""
+        if getattr(self, "_asked_for_sane_metrics", False):
+            return None
+        issues = implausible_metrics(self._final_metrics(result.stdout)[0])
+        if not issues:
+            return None
+        self._asked_for_sane_metrics = True
+        return ("The script ran, but some metrics are implausible and probably come from a bug:\n"
+                + "\n".join(f"- {i}" for i in issues)
+                + "\nFix the cause (keep the metric names, SEED_RESULTS and RESULTS_JSON). If the values are right, keep "
+                "the code and explain them in a comment.")
+
+    @staticmethod
+    def _failed_after_load(candidate, stdout: str) -> str:
+        """The real data loaded (its columns were printed) but the code after loading raised inside the script's
+        try/except, which fell back to synthetic data: usually a guessed column name (``KeyError: 'label'``)."""
+        from ..execution.dataset_discovery import label_columns
+        errors = [line.strip() for line in (stdout or "").splitlines()
+                  if re.search(r"(?i)\b(?:error|exception|failed|could not|keyerror)\b", line)
+                  and "DATA_SOURCE" not in line][:3]
+        labels = label_columns([str(c) for c in candidate.columns])
+        return ("The real dataset LOADED (the script printed the columns of " + candidate.name + "), but code AFTER "
+                "loading raised an error inside the try/except, so the script fell back to synthetic data"
+                + (": " + " | ".join(errors) if errors else "") + ". Fix that code: use only the real column names "
+                "printed above" + (f" (the label is probably {', '.join(labels)})" if labels else "")
+                + ". Put only the download itself in the try/except, never the preprocessing.")
 
     def _seeds_problem(self, result) -> str | None:
         """Once: the run printed fewer than MIN_SEEDS SEED_RESULTS lines, so no variance or significance test."""
-        if self._asked_for_seeds or len(parse_seed_results(result.stdout)) >= MIN_SEEDS:
+        if self._asked_for_seeds:
             return None
+        runs = parse_seed_results(result.stdout)
+        if len(runs) >= MIN_SEEDS:
+            if seeds_vary(runs):
+                return None
+            self._asked_for_seeds = True
+            return (f"The script ran, but all {len(runs)} seeds gave exactly the same results on every metric: the "
+                    "seed does not reach the data split or the models, so the repetitions are one run copied and have "
+                    "no variance. Inside the seed loop pass the seed to the split (train_test_split(..., "
+                    "random_state=seed) or a shuffled KFold with random_state=seed) and to every model "
+                    "(random_state=seed), keep the SEED_RESULTS and RESULTS_JSON lines.")
         self._asked_for_seeds = True
         return ("The script ran, but it printed fewer than 3 `SEED_RESULTS: {...}` lines, so the results have no "
                 "variance and no significance test is possible. Wrap the split/train/evaluate procedure in a loop over "
@@ -302,17 +359,18 @@ split, print the metrics and the RESULTS_JSON line, and save at least one PNG fi
     def _identical_problem(self, result) -> str | None:
         """Once: every method got exactly the same metrics, so the comparison is void (a real tie on every metric is
         very unlikely; usually the variant setting is ignored or the same predictions are reused)."""
-        from .data_analyst_agent import identical_variants
+        from .data_analyst_agent import identical_variants, proposed_copies
         if self._asked_for_distinct_methods:
             return None
-        metrics = self._extract_metrics(result.stdout)
-        kinds = identical_variants(metrics)
-        if not kinds:
+        metrics = self._final_metrics(result.stdout)[0]
+        kinds, copies = identical_variants(metrics), proposed_copies(metrics)
+        if not kinds and not copies:
             return None
         self._asked_for_distinct_methods = True
         shown = ", ".join(f"{k} = {v:.6g}" for k, v in list(metrics.items())[:8])
-        return (f"The script ran, but every method got exactly the same result on every metric ({', '.join(kinds)}: "
-                f"{shown}). The proposed method, the baseline(s) and any variants are effectively the same computation. "
+        what = (f"every method got exactly the same result on every metric ({', '.join(kinds)})" if kinds else
+                f"the proposed method got exactly the same results as {', '.join(copies)} on every metric")
+        return (f"The script ran, but {what} ({shown}). The methods compared are effectively the same computation. "
                 "Typical causes: the option that distinguishes the methods is never used, the same model object or the "
                 "same predictions are reused for all of them, or the step that differs is skipped. Make each method "
                 "really implement what the hypothesis compares, and report only metrics that fit the task (e.g. no "
@@ -324,6 +382,9 @@ split, print the metrics and the RESULTS_JSON line, and save at least one PNG fi
         error = problem or result.stderr or result.error_traceback or f"Execution status: {result.status.name}"
         if result.status.name == "TIMEOUT":
             error += "\nThe script exceeded the time limit: use less data, fewer epochs and smaller models."
+        hints = error_hints(error)
+        if hints:
+            error += "\nHow to fix this kind of error:\n" + "\n".join(f"- {h}" for h in hints)
         simplify = ""
         if self._bug_count >= self._max_debug_iterations and result.status.name != "SUCCESS":
             # last chance for a failing script: a simpler script that runs beats a failed one
@@ -350,7 +411,7 @@ Script output before it stopped (last part):
 {(result.stdout or "(no output)")[-1500:]}
 ```
 
-Fix the root cause. Remember: {limits}, only numpy/pandas/scipy/scikit-learn/matplotlib/seaborn (no pip).{simplify}
+Fix the root cause. Remember: {limits}, only numpy/pandas/scipy/scikit-learn (no pip), no figures.{simplify}
 Return the COMPLETE corrected script in ONE fenced python code block."""
         if self._datasets_block:
             debug_prompt += "\n\n" + self._datasets_block
@@ -424,6 +485,57 @@ Return the COMPLETE corrected script in ONE fenced python code block."""
                         return flat
                 break
         return {}
+
+
+# Known errors of generated experiment scripts and the fix that works; the model alone tended to repeat the same
+# error for every attempt (real runs: string labels, categorical columns, MNIST over the memory limit).
+_ERROR_HINTS = [
+    (re.compile(r"pos_label=.* is not a valid label|Mix of label input types|Unknown label type", re.IGNORECASE),
+     "The target holds strings (e.g. 'bad'/'good'): encode it to integers before training, e.g. "
+     "`y = LabelEncoder().fit_transform(df[target])` (for a binary task 1 = the positive/minority class)."),
+    (re.compile(r"could not convert string to float|Cannot use (?:mean|median) strategy with non-numeric|"
+                r"dtype='?numeric'? is not compatible|non-numeric", re.IGNORECASE),
+     "Some feature columns hold strings: split them by dtype. Numeric: `X.select_dtypes(include='number')` "
+     "(SimpleImputer(strategy='median')); text/categorical: OrdinalEncoder(handle_unknown='use_encoded_value', "
+     "unknown_value=-1) after filling missing values with 'missing', or drop them. Do it in a ColumnTransformer."),
+    (re.compile(r"Shape of passed values is .*indices imply", re.IGNORECASE),
+     "A transformer dropped columns (e.g. SimpleImputer drops all-missing columns), so the old column names no "
+     "longer fit: do not rebuild a DataFrame with the original columns; keep the numpy array or drop all-empty "
+     "columns first (`X = X.dropna(axis=1, how='all')`)."),
+    (re.compile(r"exceeded its \d+ MB memory limit|MemoryError|Unable to allocate", re.IGNORECASE),
+     "Out of memory: subsample the data right after loading (e.g. `df = df.sample(n=min(len(df), 10000), "
+     "random_state=0)`), use float32, fewer features and smaller models; free large objects you no longer need."),
+    (re.compile(r"least populated class in y has only \d+ member|populated classes in y have only \d+ member|"
+                r"minimum number of groups for any class", re.IGNORECASE),
+     "Some classes are too rare for a stratified split: make the task binary when the hypothesis allows it (e.g. "
+     "normal vs. attack), or merge classes with fewer than 10 rows into 'other' / drop them, before splitting."),
+    (re.compile(r"ModuleNotFoundError: No module named", re.IGNORECASE),
+     "That package is not installed and cannot be installed: use numpy/pandas/scipy/scikit-learn instead."),
+]
+
+
+def implausible_metrics(metrics: dict) -> list[str]:
+    """Values that usually mean a bug: a ROC-AUC far below 0.5 (the score has the wrong sign: scikit-learn's anomaly
+    detectors give HIGHER scores to NORMAL points) and a perfect AUC/accuracy/F1 of exactly 1.0 (the label, or a
+    column derived from it, is among the features). Real run: AUC 0.29 and 0.05 for two detectors, 1.0 for a third."""
+    issues = []
+    for name, value in metrics.items():
+        low = name.lower()
+        if not isinstance(value, (int, float)):
+            continue
+        if "auc" in low and value < 0.4:
+            issues.append(f"{name} = {value:.4g}: a ROC-AUC below 0.5 means the scores rank the classes the wrong way "
+                          "round. For OneClassSVM / IsolationForest / LocalOutlierFactor use the NEGATED "
+                          "decision_function / score_samples as the anomaly score, with label 1 = anomaly/attack.")
+        elif re.search(r"auc|accuracy|(?:^|_)f1(?:_|$)", low) and value == 1.0:
+            issues.append(f"{name} = 1.0 exactly: check that the target and every column derived from it (e.g. "
+                          "'attack_type' next to 'target', 'label', 'class') are dropped from the features.")
+    return issues
+
+
+def error_hints(error: str) -> list[str]:
+    """Concrete fixes for known error patterns in ``error`` (empty when none matches)."""
+    return [hint for pattern, hint in _ERROR_HINTS if pattern.search(error or "")]
 
 
 _DOWNLOAD_ERROR = re.compile(r"HTTP Error \d{3}|URLError|HTTPError|Name or service not known|name resolution|"

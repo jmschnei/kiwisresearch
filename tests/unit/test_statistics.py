@@ -117,3 +117,77 @@ def test_paper_table_shows_mean_and_std():
     table = WriterAgent._results_tables(state)[0]
     assert "Mean $\\pm$ std (3 seeds)" in table["content"] and "0.6 $\\pm$ 0.1" in table["content"]
     assert "over 3 seeds" in table["caption"]
+
+
+def test_loose_printed_per_seed_lines_are_not_metrics():
+    """A real run printed "Proposed MAE: 0.4956" for each seed; the last seed's value became a metric and flipped the
+    verdict to "supported" although the seed means say the proposed method is worse."""
+    from kiwis.agents.engineer_agent import EngineerAgent
+    out = ""
+    for i, (p, b) in enumerate([(0.517, 0.500), (0.510, 0.4996), (0.504, 0.498), (0.512, 0.4995), (0.4956, 0.499)]):
+        out += (f"=== SEED {i} ===\nProposed MAE: {p:.4f}\nBaseline LR MAE: {b:.4f}\n"
+                f'SEED_RESULTS: {json.dumps({"seed": i, "test_mae_proposed": p, "test_mae_baseline_lr": b})}\n')
+    out += 'RESULTS_JSON: {"test_mae_proposed": 0.5077, "test_mae_baseline_lr": 0.4993}\n'
+    metrics, runs, stats = EngineerAgent()._final_metrics(out)
+    assert set(metrics) == {"test_mae_proposed", "test_mae_baseline_lr"} and len(runs) == 5
+    assert hypothesis_outcome(metrics, runs=runs)["verdict"] == "not_supported"
+
+
+def test_proposed_method_copying_a_baseline_is_detected():
+    from kiwis.agents.data_analyst_agent import proposed_copies
+    metrics = {"test_rmse_proposed": 0.7116, "test_accuracy_proposed": 0.4936, "test_rmse_baseline_lr": 0.7116,
+               "test_accuracy_baseline_lr": 0.4936, "test_rmse_baseline_rf": 0.71, "test_accuracy_baseline_rf": 0.4958}
+    assert proposed_copies(metrics) == ["baseline_lr"]
+    assert proposed_copies({**metrics, "test_accuracy_baseline_lr": 0.5}) == []  # differs on one metric
+    assert proposed_copies({"mae_a": 0.5, "mae_b": 0.5}) == []  # no proposed method named
+
+
+def test_prompts_state_the_sandbox_limits():
+    from kiwis.agents.engineer_agent import EngineerAgent
+    from kiwis.agents.ideation_agent import IdeationAgent
+    online = EngineerAgent(sandbox=type("N", (), {"network_enabled": True})()).system_prompt()
+    assert "do NOT use\n    sklearn.datasets.fetch_openml" in online and "HistGradientBoosting" in online
+    assert "no PyTorch" in IdeationAgent.SYSTEM_PROMPT and "HistGradientBoosting instead of XGBoost" in IdeationAgent.SYSTEM_PROMPT
+
+
+def test_seeds_that_change_nothing_are_one_run():
+    """A real run: 5 seeds with exactly the same values (the seed reached neither the split nor the models); a
+    constant difference gave p = 0 and a "significant" verdict."""
+    from kiwis.agents.statistics import seeds_vary
+    same = _runs([0.9529] * 5, [0.9656] * 5)
+    assert not seeds_vary(same) and seeds_vary(_runs([0.5, 0.6, 0.5], [0.6] * 3))
+    out = hypothesis_outcome(_means(same), runs=same)
+    assert out["verdict"] == "supported" and not out["significance_tested"]  # MAE 0.9529 < 0.9656, untested
+    assert "identical results" in out["detail"] and "p = " not in out["detail"]
+    note = statistics_note({"status": "success", "metric_stats": summarize(same), "metrics": _means(same)})
+    assert "IDENTICAL" in note and "effectively a single run" in note
+
+
+def test_engineer_asks_once_when_the_seeds_change_nothing():
+    from kiwis.agents.engineer_agent import EngineerAgent
+    from kiwis.execution.sandbox import ExecutionResult, ExecutionStatus
+    from kiwis.models.base import ChatMessage, ModelConfig
+    from kiwis.orchestrator.pipeline import PipelineState
+
+    same = "".join(f'SEED_RESULTS: {json.dumps({"seed": i, "mae_proposed": 0.5, "mae_baseline": 0.6})}\n'
+                   for i in range(3))
+
+    class Box:
+        network_enabled, runs = False, 0
+
+        async def execute_python(self, code, filename="experiment.py"):
+            self.runs += 1
+            return ExecutionResult(status=ExecutionStatus.SUCCESS, stdout=same)
+
+    class Coder:
+        prompts = []
+
+        async def chat(self, messages, config):
+            self.prompts.append(messages[-1].content)
+            return ChatMessage("assistant", "```python\nprint(1)\n```")
+
+    llm, box = Coder(), Box()
+    asyncio.run(EngineerAgent(llm_provider=llm, model_config=ModelConfig(model_name="m"), sandbox=box)
+                .execute(PipelineState()))
+    assert box.runs == 2 and "all 3 seeds gave exactly the same results" in llm.prompts[1]
+    assert "random_state=seed" in llm.prompts[1]

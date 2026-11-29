@@ -304,9 +304,11 @@ def test_metrics_prefer_results_json():
 
 
 def _seeds(**metrics):
-    """SEED_RESULTS lines for 3 seeds with the given (constant) metrics: a good run repeats over seeds."""
+    """SEED_RESULTS lines for 3 seeds around the given metrics (offsets -d, 0, +d, so the means are the given
+    values): a good run repeats over seeds, and the seeds change the results a little."""
     import json as _json
-    return "".join(f"SEED_RESULTS: {_json.dumps({'seed': i, **metrics})}\n" for i in range(3))
+    return "".join(f"SEED_RESULTS: {_json.dumps({'seed': i, **{k: v + (i - 1) * 1e-3 for k, v in metrics.items()}})}\n"
+                   for i in range(3))
 
 
 class _Sandbox:
@@ -691,3 +693,23 @@ def test_a_broken_improvement_does_not_lose_a_working_run():
     assert state.artifacts["experiment_code"] == "print('v1')\n"  # the code of the run that worked
     assert all("SIMPLIFY" not in p for p in llm.prompts[:2])  # no "simplify" demand for a script that works
     assert "`requests` package is NOT installed" in EngineerAgent(sandbox=type("N", (), {"network_enabled": True})()).system_prompt()
+
+
+def test_known_errors_get_a_concrete_fix_hint():
+    """Real runs repeated these errors for every attempt until the hint was in the prompt."""
+    from kiwis.agents.engineer_agent import error_hints
+    assert "LabelEncoder" in error_hints("ValueError: pos_label=1 is not a valid label. It should be one of ['bad' 'good']")[0]
+    assert "OrdinalEncoder" in error_hints("ValueError: could not convert string to float: 'r__I'")[0]
+    assert "subsample" in error_hints("Killed: the container exceeded its 2048 MB memory limit.")[0]
+    assert "dropna" in error_hints("ValueError: Shape of passed values is (50000, 174), indices imply (50000, 192)")[0]
+    assert "binary" in error_hints("ValueError: The least populated class in y has only 1 member, which is too few.")[0]
+    assert error_hints("ZeroDivisionError: division by zero") == []
+
+
+def test_implausible_metrics_are_flagged():
+    """Real run: anomaly detectors with AUC 0.29 and 0.05 (score sign inverted) and 1.0 (label leaked)."""
+    from kiwis.agents.engineer_agent import implausible_metrics
+    issues = implausible_metrics({"test_auc_roc_proposed": 0.2894, "test_auc_roc_baseline_oc_svm": 1.0,
+                                  "test_auc_baseline_lof": 0.62, "test_mae_proposed": 1.0, "test_f1_rf": 0.93})
+    assert len(issues) == 2 and "NEGATED" in issues[0] and "derived from it" in issues[1]
+    assert implausible_metrics({"test_accuracy_proposed": 0.97, "test_auc_proposed": 0.45}) == []

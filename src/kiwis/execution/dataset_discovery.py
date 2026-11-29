@@ -4,7 +4,7 @@ Models asked to "download the real data" invent OpenML names and URLs. This modu
 (no API keys) and returns only candidates verified just now, with their real column names and a load snippet:
 
 * OpenML: the list of active datasets (one request, cached per process) filtered by name; verified with the
-  dataset's feature list. Loaded in the sandbox with ``fetch_openml(data_id=...)``.
+  dataset's feature list and the first bytes of its CSV export, which the sandbox loads with ``pandas.read_csv``.
 * Hugging Face Hub: dataset search restricted to CSV datasets (the sandbox has pandas but no pyarrow); verified by
   downloading the first bytes of the file and reading its header.
 
@@ -25,6 +25,7 @@ logger = logging.getLogger(__name__)
 
 OPENML_LIST = "https://www.openml.org/api/v1/json/data/list/status/active/limit/10000"
 OPENML_FEATURES = "https://www.openml.org/api/v1/json/data/features/{did}"
+OPENML_CSV = "https://www.openml.org/data/get_csv/{file_id}"
 HF_SEARCH = "https://huggingface.co/api/datasets?search={query}&filter=format:csv&limit=5"
 HF_INFO = "https://huggingface.co/api/datasets/{id}?blobs=true"  # blobs: file sizes
 HF_FILE = "https://huggingface.co/datasets/{id}/resolve/main/{path}"
@@ -141,13 +142,35 @@ def openml_matches(catalogue: list[dict], terms: list[str], limit: int = 3) -> l
             rank = (-score, order, entry.get("version", 1))
             if name.lower() not in best or rank < best[name.lower()][0]:
                 best[name.lower()] = (rank, entry, term)
-    ranked = sorted(best.values(), key=lambda b: b[0])
-    return [dict(entry, _matched=term) for _, entry, term in ranked[:limit]]
+    ranked, families = [], set()
+    for rank, entry, term in sorted(best.values(), key=lambda b: b[0]):
+        # a partial match brings whole families of variants (KDDCup09_appetency/_churn/_upselling for "KDD-CUP",
+        # mnist_784/mnist_rotation): keep one per family so other sources still get a place
+        family = re.split(r"[_(]", str(entry.get("name", "")).lower())[0]
+        if rank[0] == -1:
+            if family in families:
+                continue
+            families.add(family)
+        ranked.append((entry, term))
+    return [dict(entry, _matched=term) for entry, term in ranked[:limit]]
 
 
 def csv_header(sample: bytes, path: str) -> list[str]:
     """Column names from the first bytes of a CSV/TSV file."""
     return csv_sample(sample, path)[0]
+
+
+def headerless(columns: list[str]) -> bool:
+    """The first row is data, not column names (a file without header): a "name" that is a number, a sentence or a
+    printed array. pandas would turn that row into column names and the script would read the label as text."""
+    def data_like(name: str) -> bool:
+        name = str(name).strip()
+        try:
+            float(name)
+            return True
+        except ValueError:
+            return len(name) > 60 or name.startswith("[") or len(name.split()) > 6
+    return any(data_like(c) for c in columns)
 
 
 def csv_sample(sample: bytes, path: str) -> tuple[list[str], list[str]]:
@@ -213,9 +236,21 @@ class DatasetFinder:
         if max_bytes:
             headers["Range"] = f"bytes=0-{max_bytes - 1}"
         async with httpx.AsyncClient(timeout=self._timeout, follow_redirects=True, headers=headers) as client:
-            resp = await client.get(url)
-            resp.raise_for_status()
-            return resp.content[:max_bytes] if max_bytes else resp.content
+            if not max_bytes:
+                resp = await client.get(url)
+                resp.raise_for_status()
+                return resp.content
+            # servers that ignore Range (the OpenML CSV export answers 200 with the whole file) must not make us
+            # download hundreds of MB to read a header: stop reading at max_bytes
+            async with client.stream("GET", url) as resp:
+                resp.raise_for_status()
+                chunks, size = [], 0
+                async for chunk in resp.aiter_bytes():
+                    chunks.append(chunk)
+                    size += len(chunk)
+                    if size >= max_bytes:
+                        break
+                return b"".join(chunks)[:max_bytes]
 
     async def _json(self, url: str):
         import json
@@ -255,22 +290,28 @@ class DatasetFinder:
         return catalogue
 
     async def _verify_openml(self, entries: list[dict]) -> list[DatasetCandidate]:
+        """Loaded as OpenML's CSV export with pandas: ``fetch_openml`` parses ARFF and breaks with some pandas versions
+        (sklearn 1.9 + pandas 3 in the sandbox image: TypeError in strip_single_quotes), which silently sent every
+        script to its synthetic fallback. Verified by reading the first bytes of that same CSV."""
         out = []
         for e in entries:
-            did = e.get("did")
+            did, file_id = e.get("did"), e.get("file_id")
+            if not file_id:
+                continue
+            csv_url = OPENML_CSV.format(file_id=file_id)
             try:
                 feats = (await self._json(OPENML_FEATURES.format(did=did))).get("data_features", {}).get("feature", [])
+                columns, _ = csv_sample(await self._get(csv_url, max_bytes=65536), "data.csv")
             except Exception as exc:  # noqa: BLE001 - unverifiable -> skipped
                 logger.info("OpenML %s not verified: %s", did, exc)
                 continue
-            columns = [f.get("name", "") for f in feats if f.get("is_ignore") != "true" and f.get("is_row_identifier") != "true"]
             target = next((f.get("name", "") for f in feats if f.get("is_target") == "true"), "")
             if not columns:
                 continue
             out.append(DatasetCandidate(
                 source="openml", name=f"{e.get('name')} (OpenML id {did}, version {e.get('version', 1)})",
-                load=(f'from sklearn.datasets import fetch_openml\n'
-                      f'df = fetch_openml(data_id={did}, as_frame=True, data_home="./data", parser="auto").frame'),
+                load=(f'import pandas as pd\n'
+                      f'df = pd.read_csv("{csv_url}", na_values=["?"])  # missing values are "?"'),
                 columns=columns, rows=_quality(e, "NumberOfInstances"), target=target,
                 url=f"https://www.openml.org/d/{did}", matched=e.get("_matched", "")))
         return out
@@ -314,7 +355,7 @@ class DatasetFinder:
         except Exception as exc:  # noqa: BLE001
             logger.info("HF %s not verified: %s", ds_id, exc)
             return None
-        if not columns or not numeric:  # no numeric column: text/QA data, not a dataset for these experiments
+        if not columns or not numeric or headerless(columns):  # no numeric column: text/QA data; or no header row
             return None
         sep = ', sep="\\t"' if path.lower().endswith(".tsv") else ""
         notes = [f"file size: {_size(size)}" if isinstance(size, int) else ""]
@@ -327,6 +368,26 @@ class DatasetFinder:
                                 columns=columns, url=url, note=note, matched=term)
 
 
+_LABEL = re.compile(r"^(?:label|labels|target|class|y|outcome|attack|attack_type|attack_cat|fraud|is_fraud|churn|"
+                    r"sentiment|rating|income|income_bracket|diagnosis|default|survived|category)$", re.IGNORECASE)
+
+
+def label_columns(columns: list[str]) -> list[str]:
+    """Columns whose name says they are the label (``target``, ``attack_type``, ``class`` ...)."""
+    return [c for c in columns if _LABEL.match(str(c).strip())]
+
+
+def shown_columns(columns: list[str]) -> str:
+    """The column list for the prompt. A long list shows its head and its TAIL: the label is usually last, and a
+    script that cannot see it guesses one (``df['label']``), fails with a KeyError and falls back to synthetic data."""
+    if len(columns) <= MAX_COLUMNS_SHOWN:
+        return ", ".join(columns)
+    tail = 8
+    head = MAX_COLUMNS_SHOWN - tail
+    return (", ".join(columns[:head]) + f", ... ({len(columns) - MAX_COLUMNS_SHOWN} more) ..., "
+            + ", ".join(columns[-tail:]))
+
+
 def format_candidates(candidates: list[DatasetCandidate]) -> str:
     """The prompt block that lists verified datasets for the engineer."""
     if not candidates:
@@ -335,8 +396,11 @@ def format_candidates(candidates: list[DatasetCandidate]) -> str:
              "are the real ones). Use the one that fits the hypothesis, with this exact loading code; if none fits, "
              "say so in a comment and use another real source:"]
     for i, c in enumerate(candidates, 1):
-        cols = ", ".join(c.columns[:MAX_COLUMNS_SHOWN]) + (" ..." if len(c.columns) > MAX_COLUMNS_SHOWN else "")
-        meta = [f"rows: {c.rows}" if c.rows else "", f"target column: {c.target}" if c.target else "", c.note]
+        target = c.target or ", ".join(label_columns(c.columns))
+        meta = [f"rows: {c.rows}" if c.rows else "",
+                (f"target column: {c.target}" if c.target else f"likely label column(s): {target}" if target else ""),
+                c.note]
+        cols = shown_columns(c.columns)
         lines.append(f"\n{i}. {c.name} [{c.source}] {c.url}\n   columns ({len(c.columns)}): {cols}"
                      + "".join(f"\n   {m}" for m in meta if m)
                      + "\n   load:\n" + "\n".join("     " + l for l in c.load.splitlines()))

@@ -49,10 +49,16 @@ def used_dataset(results: dict) -> Optional[str]:
     source = sources[0]
     if "synthetic" in source.lower():
         return "synthetic data"
-    for c in results.get("dataset_candidates") or []:
+    candidates = sorted(results.get("dataset_candidates") or [],  # "adult_income_p" before "adult"
+                        key=lambda c: -len(str(c.get("name", "")).split(" (")[0]))
+    for c in candidates:
         repo = str(c.get("name", "")).split(" (")[0]
-        if repo and repo.lower() in source.lower() and c.get("matched"):
-            return str(c["matched"])
+        if repo and repo.lower() in source.lower():
+            short = repo.split("/")[-1]
+            matched = str(c.get("matched") or "")
+            # the search name keeps its spelling ("ESOL" for HUBioDataLab/esol), but only if it is this dataset's
+            # name: "electricity-consumption" found "electricity", "income" found "adult_income_p"
+            return matched if matched and _norm(matched) == _norm(short) else short
     text = re.sub(r"\s*\([^)]*\)", "", source)  # parentheticals first: they often hold the URL
     text = re.sub(r"https?://\S+", "", text).strip(" ,;:-")
     return text or None
@@ -88,7 +94,7 @@ def fix_dataset_mentions(paper: dict, hypothesis: str, results: dict) -> list[di
         return []
     named, used = mismatch
     words = [re.escape(w) for w in named.split()]
-    pattern = re.compile(r"(?<![\w-])(?:the\s+)?" + r"[\s\-_]*".join(words) + r"(?:\s+(?:dataset|data\s*set|benchmark))?(?![\w-])",
+    pattern = re.compile(r"(?<![\w-])(?:the\s+)?" + r"[\s\-_]*".join(words) + r"(?:\s+(?:dataset|data\s*set|benchmark|data(?![ \t]+(?:splits?|points?|sets?|samples?|distributions?)\b))\b)?(?![\w-])",
                          re.IGNORECASE)
     replacement = "synthetic data" if used == "synthetic data" else f"the {used} dataset"
     fixes = []
@@ -96,7 +102,11 @@ def fix_dataset_mentions(paper: dict, hypothesis: str, results: dict) -> list[di
     def fix(text: str, where: str) -> str:
         if not isinstance(text, str):
             return text
-        new, count = pattern.subn(replacement, text)
+        def repl(m: re.Match) -> str:  # "The ..." at the start of a sentence
+            before = m.string[:m.start()].rstrip()
+            starts = not before or before.endswith((".", "!", "?", ":", "\n"))
+            return replacement[:1].upper() + replacement[1:] if starts else replacement
+        new, count = pattern.subn(repl, text)
         if count:
             fixes.append({"section": where, "replaced": named, "with": used, "count": count})
         return new

@@ -24,6 +24,21 @@ MAX_OUTPUT_BYTES = 10_000_000
 ARTIFACT_SUFFIXES = (".png", ".jpg", ".svg", ".csv", ".json", ".pkl", ".pdf")
 
 
+def _make_writable(workdir: str) -> None:
+    """``docker cp`` keeps the host owner of each file, and the container's root has no CAP_DAC_OVERRIDE (all
+    capabilities are dropped), so files left by an earlier run (a figure, a cached download) could not be
+    overwritten: ``PermissionError`` on the second ``savefig``. Making them world-writable before the copy fixes it;
+    the directory is private to the run."""
+    for root, dirs, files in os.walk(workdir):
+        for entry in dirs + files:
+            path = os.path.join(root, entry)
+            try:
+                if not os.path.islink(path):
+                    os.chmod(path, os.stat(path).st_mode | 0o666 | (0o111 if entry in dirs else 0))
+            except OSError:
+                pass
+
+
 def docker_available(timeout: float = 5.0) -> bool:
     """True if a Docker daemon answers (``docker info``)."""
     import subprocess
@@ -117,6 +132,7 @@ WORKDIR /workspace
                 return ExecutionResult(ExecutionStatus.ERROR, stderr=err.decode(errors="replace"),
                                        exit_code=rc, execution_time_seconds=elapsed(),
                                        error_traceback=err.decode(errors="replace"))
+            _make_writable(workdir)
             rc, _, err = await self._docker("cp", f"{workdir}/.", f"{name}:/workspace", timeout=120)
             if rc != 0:
                 return ExecutionResult(ExecutionStatus.ERROR, stderr=f"docker cp failed: {err.decode(errors='replace')}",

@@ -66,3 +66,43 @@ def test_make_sandbox_uses_docker_when_available_and_falls_back_otherwise(tmp_pa
     assert "does NOT isolate" in caplog.text
 
     assert isinstance(_make_sandbox(Settings(sandbox={"mode": "isolated"}), tmp_path), IsolatedSandbox)
+
+
+def test_truncated_script_drops_its_cut_tail():
+    """A real reply hit the token limit inside a final plot (``plt.savefig('model``); every fix was cut at the same
+    place. The statements before the cut still form a runnable script."""
+    from kiwis.agents.parsing import drop_truncated_tail, extract_code
+    body = "".join(f"x{i} = {i}\n" for i in range(20)) + 'print("RESULTS_JSON: {}")\n'
+    cut = body + "for b in [1, 2]:\n    print(b)\nplt.tight_layout()\nplt.savefig('model"
+    code = extract_code("Here it is:\n```python\n" + cut)
+    compile(code, "s", "exec")
+    assert "RESULTS_JSON" in code and "savefig" not in code and "plt.tight_layout()" in code
+    assert drop_truncated_tail("x = (\n" + body) == "x = (\n" + body  # cut too early: unchanged
+
+
+def test_docker_workdir_files_are_made_writable(tmp_path):
+    """docker cp keeps the host owner, and with all capabilities dropped the container could not overwrite a figure
+    left by the previous run (PermissionError on savefig)."""
+    import os
+    import stat
+    from kiwis.execution.docker_sandbox import _make_writable
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "c.csv").write_text("a")
+    (tmp_path / "fig.png").write_text("x")
+    os.chmod(tmp_path / "fig.png", 0o644)
+    os.chmod(tmp_path / "data", 0o755)
+    _make_writable(str(tmp_path))
+    assert stat.S_IMODE(os.stat(tmp_path / "fig.png").st_mode) & 0o002
+    assert stat.S_IMODE(os.stat(tmp_path / "data").st_mode) & 0o003 == 0o003
+
+
+def test_truncated_paper_keeps_the_outer_object_and_drops_token_loops():
+    """A real writer reply was cut inside a "\\hline \\hline ..." loop; the parser returned the inner "sections"
+    object (no title: an "Untitled" paper) and the loop stayed in the text."""
+    from kiwis.agents.parsing import clean_repetition, extract_json
+    reply = ('Here it is:\n```json\n{"title": "T", "abstract": "A \\\\cite{x}.", "sections": {"intro": "I."}, '
+             '"tables": [{"content": "\\\\begin{tabular} ' + "\\\\hline " * 300)
+    data = extract_json(reply)
+    assert data["title"] == "T" and data["sections"] == {"intro": "I."}
+    assert clean_repetition("Table: \\hline \\hline \\hline \\hline \\hline \\hline end.") == "Table: \\hline end."
+    assert clean_repetition("a & & & & & & b.") == "a & & & & & & b."

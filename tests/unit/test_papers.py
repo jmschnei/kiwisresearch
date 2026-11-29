@@ -45,3 +45,21 @@ def test_results_table_formatting():
     assert "\\begin{table}" in table
     assert "\\toprule" in table
     assert "Our Method" in table
+
+
+def test_prose_specials_are_escaped_but_not_latex():
+    """Real papers did not compile: "the SST2_Subset dataset", "pos_label=1" in prose (Missing $ inserted)."""
+    from kiwis.papers.latex_text import escape_prose
+    assert escape_prose("on the SST2_Subset dataset, 95% & more #1") == r"on the SST2\_Subset dataset, 95\% \& more \#1"
+    kept = (r"Already \_ ok, $x_i$ and \(a_b\), \cite{smith_2020}, \ref{tab:a_b}, \url{http://x/a_b}"
+            "\n\\begin{tabular}{ll}a & b_c \\\\\\end{tabular}\n\\begin{align}x_1 &= 2\\end{align}")
+    assert escape_prose(kept) == kept
+    assert escape_prose("") == ""
+
+
+def test_writer_latex_compiles_identifiers_in_prose():
+    from kiwis.agents.writer_agent import WriterAgent
+    from kiwis.orchestrator.pipeline import PipelineState
+    tex = WriterAgent()._generate_latex({"title": "On adult_income_p", "abstract": "pos_label=1 failed",
+                                         "sections": {"results": "MAE $y_i$ on SST2_Subset"}}, PipelineState())
+    assert r"On adult\_income\_p" in tex and r"pos\_label=1" in tex and r"MAE $y_i$ on SST2\_Subset" in tex

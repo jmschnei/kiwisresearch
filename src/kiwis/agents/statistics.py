@@ -117,6 +117,19 @@ def paired_test(a: list[float], b: list[float]) -> Optional[dict]:
     return {"t": t, "p": t_two_sided_p(t, n - 1), "n": n, "mean_diff": mean}
 
 
+def constant(values: list[float]) -> bool:
+    """All values equal up to float noise (a seed loop whose seed changes nothing gives 0.9529, 0.9529, ...)."""
+    return len(values) > 1 and all(math.isclose(v, values[0], rel_tol=1e-9, abs_tol=1e-12) for v in values)
+
+
+def seeds_vary(runs: list[dict]) -> bool:
+    """Whether the repetitions differ on at least one metric. Identical results on every metric mean the seed did
+    not reach the data split or the models: the repetitions are one run copied, with no real variance, and a t-test
+    on them is meaningless (a constant difference gives p = 0)."""
+    names = {k for r in runs for k in r}
+    return any(not constant([r[n] for r in runs if n in r]) for n in names if sum(n in r for r in runs) > 1)
+
+
 def paired_values(runs: list[dict], first: str, second: str) -> tuple[list[float], list[float]]:
     """Values of two metrics from the runs that report both (pairing by run)."""
     both = [r for r in runs if first in r and second in r]

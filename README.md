@@ -255,7 +255,7 @@ Generated experiment code runs in one of two sandboxes (`sandbox.mode`):
 
 **Network access.** With `network_isolated: true` (default) experiment code is offline and the engineer generates
 synthetic data or uses datasets bundled with scikit-learn. With `network_isolated: false` the engineer is told to download
-the real public dataset of the plan (direct CSV/ZIP URLs, `fetch_openml`, ...), cache it in `./data/` and print a
+the real public dataset of the plan (direct CSV/ZIP URLs, OpenML CSV exports, ...), cache it in `./data/` and print a
 `DATA_SOURCE:` line; the analyst and the writer only describe the data that line reports. Packages still cannot be
 installed.
 

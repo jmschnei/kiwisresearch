@@ -32,6 +32,9 @@ Every hypothesis must be ONE comparison that a single experiment can confirm or 
   whether attention helps", "Attention can be useful".
 Write hypotheses about the research domain below, with methods, baselines and datasets from that domain.
 The baseline must be a concrete, standard method, and the metric a standard one (MAE, RMSE, accuracy, F1, ROC-AUC...).
+The experiment will run in a few minutes on a CPU with ONLY numpy, pandas, scipy and scikit-learn (no PyTorch,
+TensorFlow, XGBoost, LightGBM or pre-trained models). Both methods must be implementable with these, e.g. an
+MLPClassifier instead of a CNN or LSTM, HistGradientBoosting instead of XGBoost, TF-IDF features instead of embeddings.
 
 For each hypothesis you generate, include:
 1. **Title**: Clear, specific title (10-20 words)

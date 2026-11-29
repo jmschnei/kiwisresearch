@@ -79,6 +79,8 @@ def clean_repetition(text: str) -> str:
     them: paragraphs that repeat an earlier one are dropped, and so is a last sentence cut off mid-way."""
     if not text:
         return text
+    # a token loop ("\\hline \\hline \\hline ..." until the token limit): keep one occurrence
+    text = re.sub(r"(?<!\S)(\S*[A-Za-z]\S*)(?:\s+\1){4,}(?!\S)", r"\1", text)  # not "& & ..." table cells
     paragraphs, seen = [], set()
     for para in re.split(r"\n\s*\n", text):
         key = " ".join(para.split()).lower()
@@ -194,12 +196,15 @@ def extract_json(text: str) -> Optional[dict]:
         obj = _parse_object(stripped)
         if obj is not None:
             return obj
-    found = _first_object(text) or _first_object(_repair_latex_escapes(text))
-    if found is None:
-        closed = _close_truncated(text)
-        if closed:
-            found = _parse_object(closed)
-    return found
+    # a reply cut by the token limit: close the OUTER object first; searching for any complete object would return
+    # an inner one (the "sections" dict without title and abstract gave an "Untitled" paper)
+    closed = _close_truncated(text)
+    if closed:
+        for candidate in (closed, _repair_latex_escapes(closed)):
+            obj = _parse_object(candidate)
+            if isinstance(obj, dict):
+                return obj
+    return _first_object(text) or _first_object(_repair_latex_escapes(text))
 
 
 REFORMAT_PROMPT = ("Your answer did not contain the JSON object required by the instructions. Rewrite the SAME content "
@@ -242,4 +247,31 @@ def extract_code(text: str) -> Optional[str]:
     if data and isinstance(data.get("code"), str) and data["code"].strip():
         return data["code"]
     match = re.search(r"```(?:python|py)\b[^\n`]*\n(.*)", text, re.DOTALL)
-    return match.group(1) if match else None
+    return drop_truncated_tail(match.group(1)) if match else None
+
+
+def drop_truncated_tail(code: str, keep_at_least: float = 0.6) -> str:
+    """A script cut by the token limit ends mid-statement (``plt.savefig('model``) and fails with a SyntaxError
+    however often it is "fixed": the fix is cut at the same place. Drop the trailing top-level statements until the
+    rest compiles (the cut part is usually a final plot or summary), keeping at least ``keep_at_least`` of the lines;
+    else return the code unchanged."""
+    try:
+        compile(code, "<script>", "exec")
+        return code
+    except SyntaxError:
+        pass
+    except ValueError:  # null bytes
+        return code
+    lines = code.splitlines()
+    starts = [i for i, line in enumerate(lines) if line.strip() and not line[0].isspace()
+              and not line.lstrip().startswith(("#", ")", "]", "}"))]
+    for start in reversed(starts):
+        if start < keep_at_least * len(lines):
+            break
+        head = "\n".join(lines[:start]).rstrip() + "\n"
+        try:
+            compile(head, "<script>", "exec")
+            return head
+        except (SyntaxError, ValueError):
+            continue
+    return code

@@ -10,6 +10,7 @@ import re
 from pathlib import Path
 from ..papers.citation_verifier import format_problems
 from ..papers.references import apply_repairs, bibliography_items, bibtex_file, check_citations
+from ..papers.latex_text import escape_prose
 from .base import AgentContext, AgentOutput, AgentState, BaseAgent
 from ..models.defaults import DEFAULT_MODEL
 from .parsing import chat_json, extract_json, normalize_paper
@@ -372,13 +373,13 @@ Rewrite the complete paper addressing this review, and include "revision_notes".
         report = paper_data.get("citation_report") or {}
         bib_items = bibliography_items(context.references, report.get("cited", []))
         bib_entries = "\n".join(bib_items)
-        title = paper_data.get("title", "Untitled")
-        abstract = sections.get("abstract", paper_data.get("abstract", ""))
+        title = escape_prose(paper_data.get("title", "Untitled"))
+        abstract = escape_prose(sections.get("abstract", paper_data.get("abstract", "")))
         bib_block = (f"\\begin{{thebibliography}}{{99}}\n{bib_entries}\n\\end{{thebibliography}}\n\n"
                      if bib_entries else "")
 
         def sec(name: str, key: str) -> str:
-            return f"\\section{{{name}}}\n{sections.get(key, '')}\n"
+            return f"\\section{{{name}}}\n{escape_prose(sections.get(key, ''))}\n"
 
         body = "\n".join([
             sec("Introduction", "introduction"),
