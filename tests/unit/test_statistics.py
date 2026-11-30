@@ -191,3 +191,17 @@ def test_engineer_asks_once_when_the_seeds_change_nothing():
                 .execute(PipelineState()))
     assert box.runs == 2 and "all 3 seeds gave exactly the same results" in llm.prompts[1]
     assert "random_state=seed" in llm.prompts[1]
+
+
+def test_outcome_lists_the_comparisons_and_metric_roles_mark_the_best():
+    from kiwis.agents.data_analyst_agent import metric_roles
+    runs = _runs([0.40, 0.42, 0.41, 0.39, 0.40], [0.50, 0.52, 0.49, 0.51, 0.50])
+    out = hypothesis_outcome(_means(runs), runs=runs)
+    (c,) = out["comparisons"]
+    assert c["kind"] == "MAE" and c["lowerIsBetter"] and c["proposed"] == "test_mae_proposed"
+    assert c["baseline"] == "test_mae_baseline" and c["wins"] == 5 and c["n"] == 5 and c["p"] < 0.05
+    roles = metric_roles({"test_mae_proposed": 0.4, "test_mae_baseline": 0.5, "test_mae_ablation": 0.45,
+                          "runtime": 3.0})
+    assert roles["test_mae_proposed"] == {"kind": "MAE", "lowerIsBetter": True, "role": "proposed", "best": True}
+    assert roles["test_mae_baseline"]["role"] == "baseline" and not roles["test_mae_baseline"]["best"]
+    assert roles["test_mae_ablation"]["role"] == "ablation" and "runtime" not in roles

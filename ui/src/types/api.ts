@@ -29,6 +29,102 @@ export interface UpdatePipelineStatusRequest {
 
 // ─── Response DTOs (receive from FastAPI) ───
 
+export type HypothesisVerdict = 'supported' | 'not_significant' | 'not_supported' | 'mixed' | 'inconclusive' | 'untested' | 'undetermined';
+
+export interface VerdictComparison {
+  kind: string;
+  lowerIsBetter: boolean;
+  proposed: string;
+  proposedValue: number | null;
+  baseline: string;
+  baselineValue: number | null;
+  /** better | worse | tie, with `_ns` when the paired t-test is not significant */
+  outcome: string;
+  p: number | null;
+  n: number;
+  wins: number | null;
+}
+
+export interface ExperimentMetric {
+  name: string;
+  mean: number | null;
+  std: number | null;
+  n: number;
+  kind: string | null;
+  lowerIsBetter: boolean | null;
+  role: 'proposed' | 'baseline' | 'ablation' | 'other';
+  best: boolean;
+}
+
+export type ExperimentWarningCode =
+  | 'failed' | 'synthetic' | 'no_source' | 'single_run' | 'identical_seeds'
+  | 'identical_methods' | 'proposed_copies' | 'implausible' | 'kept_earlier_run';
+
+export interface ExperimentAttempt {
+  attempt: number;
+  code: string;
+  status: string;
+  seconds?: number;
+  stdout?: string;
+  stderr?: string;
+  /** what the next fix was asked to solve */
+  problem?: string;
+  /** the run the reported results come from */
+  used?: boolean;
+}
+
+export interface Correction {
+  section?: string;
+  before: string;
+  after: string;
+  count?: number;
+  removed?: string[];
+}
+
+export interface ExperimentReport {
+  hypothesis: string;
+  status: string | null;
+  debugIterations: number;
+  verdict: { verdict: HypothesisVerdict; detail: string; significanceTested: boolean; comparisons: VerdictComparison[] } | null;
+  metrics: ExperimentMetric[];
+  perSeed: Record<string, number | null>[];
+  data: {
+    sources: string[];
+    used: string | null;
+    /** Name of the verified candidate the experiment loaded (matched by OpenML id or repository), if any. */
+    chosen: string | null;
+    inferred: boolean;
+    synthetic: boolean;
+    candidates: { name: string; source: string; url: string; rows: number | null; columns: number; matched?: string }[];
+    searchNames: string[];
+    network: boolean | null;
+    mismatch: { named: string; used: string } | null;
+  };
+  warnings: { code: ExperimentWarningCode; detail?: string }[];
+  analysis: { conclusions: unknown[]; limitations: unknown[]; recommendations: unknown[] };
+  attempts: ExperimentAttempt[];
+  corrections: {
+    conclusions: Correction[];
+    hypothesisClaims: Correction[];
+    datasetNames: Correction[];
+    citations: Correction[];
+  };
+}
+
+export interface CostHistoryPoint {
+  date: string;
+  tokens: number;
+  costUsd: string;
+  pipelines: number;
+}
+
+export interface TopicSuggestion {
+  title: string;
+  year?: number;
+  url: string;
+  rationale: string;
+}
+
 export interface ApiResponse<T> {
   success: boolean;
   data?: T;

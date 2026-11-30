@@ -6,6 +6,7 @@ import { ProgressBar } from '@/components/common/ProgressBar';
 import { ErrorBox, Spinner } from '@/components/common/Spinner';
 import { useAgents, useCosts, useDeletePipeline, usePipelines, useSetPipelineStatus } from '@/hooks/useApi';
 import { useConfigStore } from '@/store/config';
+import { CostHistoryChart } from '@/components/costs/CostHistoryChart';
 import { formatTokens, formatUsd, STATUS_BADGE, timeAgo } from '@/lib/format';
 import type { PipelineJob, PipelineStatus } from '@/types/api';
 
@@ -108,6 +109,8 @@ export function PipelinesPage() {
             </div>
           ))}
         </div>
+
+        <CostHistoryChart />
 
         {agents && (
           <div className="glass-panel px-5 py-3 flex flex-wrap items-center gap-x-6 gap-y-2">

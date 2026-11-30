@@ -63,10 +63,12 @@ export function useLiveSync(): void {
             qc.invalidateQueries({ queryKey: queryKeys.paper(p.pipelineId) });
             qc.invalidateQueries({ queryKey: queryKeys.review(p.pipelineId) });
             qc.invalidateQueries({ queryKey: queryKeys.artifacts(p.pipelineId) });
+            qc.invalidateQueries({ queryKey: queryKeys.experiment(p.pipelineId) });
           }
           break;
         case 'step_update':
           qc.invalidateQueries({ queryKey: queryKeys.steps(p.pipelineId) });
+          qc.invalidateQueries({ queryKey: queryKeys.experiment(p.pipelineId) });
           if (p.agent === 'Revisor Adversarial') {
             qc.invalidateQueries({ queryKey: queryKeys.review(p.pipelineId) });
             qc.invalidateQueries({ queryKey: queryKeys.paper(p.pipelineId) });
@@ -76,6 +78,7 @@ export function useLiveSync(): void {
           qc.invalidateQueries({ queryKey: queryKeys.costs() });
           qc.invalidateQueries({ queryKey: queryKeys.costs(p.pipelineId) });
           qc.invalidateQueries({ queryKey: queryKeys.breakdown(p.pipelineId) });
+          qc.invalidateQueries({ queryKey: ['cost-history'] });
           break;
         case 'agent_status_change':
           qc.invalidateQueries({ queryKey: queryKeys.agents });

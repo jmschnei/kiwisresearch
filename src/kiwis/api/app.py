@@ -182,8 +182,10 @@ def create_app(
         return _ok(views.cost_view(manager, pipeline_id))
 
     @app.get(f"{PREFIX}/costs/history")
-    async def costs_history(pipeline_id: str, days: int = 30):
-        return _ok(views.cost_history(job_or_404(pipeline_id)))
+    async def costs_history(pipeline_id: Optional[str] = None, days: int = Query(30, ge=1, le=3650)):
+        """Cost per day: of one pipeline, or of all pipelines without ``pipeline_id``."""
+        jobs = [job_or_404(pipeline_id)] if pipeline_id else list(manager.jobs.values())
+        return _ok(views.cost_history(jobs, days))
 
     @app.get(f"{PREFIX}/costs/breakdown/{{pipeline_id}}")
     async def costs_breakdown(pipeline_id: str):
@@ -210,6 +212,11 @@ def create_app(
         except KeyError as e:
             raise HTTPException(404, e.args[0])
         return FileResponse(path, filename=path.name)
+
+    @app.get(f"{PREFIX}/results/{{pipeline_id}}/experiment")
+    async def get_experiment(pipeline_id: str):
+        """The experiment in readable form: verdict, metrics, data used, quality warnings, runs and corrections."""
+        return _ok(views.experiment_view(job_or_404(pipeline_id)))
 
     @app.get(f"{PREFIX}/results/{{pipeline_id}}/review")
     async def get_review(pipeline_id: str):

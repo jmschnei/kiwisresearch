@@ -1,11 +1,14 @@
 import { useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { Bar, BarChart, CartesianGrid, Cell, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { Download } from 'lucide-react';
 import { Badge } from '@/components/common/Badge';
 import { ErrorBox, Spinner } from '@/components/common/Spinner';
-import { useArtifacts, usePaper, usePipeline, useReview } from '@/hooks/useApi';
+import { useArtifacts, useExperiment, usePaper, usePipeline, useReview } from '@/hooks/useApi';
+import {
+  AnalysisPanel, AttemptsPanel, CorrectionsPanel, DataPanel, MetricsPanel, VerdictBadge, VerdictPanel, WarningsPanel, correctionCount,
+} from '@/components/results/ExperimentPanels';
 import { API_ORIGIN, ApiError, resultsApi } from '@/services/api';
 import { CONSENSUS_LABEL, formatUsd } from '@/lib/format';
 
@@ -47,13 +50,16 @@ const isEmpty = (v: unknown) => v == null || v === '' || (typeof v === 'object' 
 
 export function ResultsPage() {
   const { id } = useParams<{ id: string }>();
-  const [tab, setTab] = useState<Tab>('summary');
+  const [params, setParams] = useSearchParams();
+  const tab: Tab = TABS.some((t) => t.key === params.get('tab')) ? (params.get('tab') as Tab) : 'summary';
+  const setTab = (t: Tab) => setParams(t === 'summary' ? {} : { tab: t }, { replace: true });
   const [preview, setPreview] = useState<{ name: string; text: string } | null>(null);
   const job = usePipeline(id);
   const paper = usePaper(id);
   const review = useReview(id);
   const artifacts = useArtifacts(id);
   const state = useResearchState(id, !!job.data && job.data.status !== 'active');
+  const experiment = useExperiment(id);
 
   if (job.isLoading) return <Spinner label="Cargando…" />;
   if (job.error || !job.data) {
@@ -68,6 +74,7 @@ export function ResultsPage() {
   const j = job.data;
   const st = state.data ?? {};
   const p = paper.data;
+  const ex = experiment.data;
   const notReady = paper.error instanceof ApiError && paper.error.code === 'NOT_READY';
   const consensus = p ? CONSENSUS_LABEL[p.reviewConsensus] : null;
   const lastReview = (st.review_feedback as any[] | undefined)?.slice(-1)[0];
@@ -94,7 +101,8 @@ export function ResultsPage() {
                 {j.name} · {j.elapsedTime} · {j.tokensUsed} tok · {formatUsd(j.spentUsd)} (estimado)
               </div>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
+              {ex?.verdict && <VerdictBadge verdict={ex.verdict.verdict} />}
               {p && p.versions.length > 1 && <Badge label={`Versión ${p.versions.at(-1)!.version} · ${p.versions.length - 1} revisión(es)`} variant="pink" size="md" />}
               {consensus && <Badge label={consensus.label} variant={consensus.variant} size="md" dot />}
             </div>
@@ -123,6 +131,15 @@ export function ResultsPage() {
                   <p className="text-sm text-gray-300 leading-relaxed whitespace-pre-wrap">{p.abstract ? humanizeCites(p.abstract) : 'El agente redactor no generó un resumen.'}</p>
                   <div className="text-[11px] text-gray-500 mt-3">Autores: {p.authors.join(', ')}</div>
                 </Section>
+                {ex?.verdict && (
+                  <button onClick={() => setTab('research')} className="w-full text-left glass-panel px-5 py-3 flex items-center gap-3 flex-wrap hover:bg-dark-hover/40">
+                    <VerdictBadge verdict={ex.verdict.verdict} />
+                    <span className="text-[12px] text-gray-400">Veredicto calculado a partir de las métricas del experimento</span>
+                    {ex.warnings.length > 0 && <span className="text-[12px] text-cyber-yellow">· {ex.warnings.length} aviso(s) de calidad</span>}
+                    <span className="text-[12px] text-cyber-blue ml-auto">Ver resultados →</span>
+                  </button>
+                )}
+                {ex && correctionCount(ex) > 0 && <CorrectionsPanel report={ex} />}
                 {p.revisionNotes.length > 0 && (
                   <Section title={`Respuesta a los revisores (versión ${p.versions.at(-1)?.version ?? 1})`}>
                     <ul className="space-y-3">
@@ -213,11 +230,22 @@ export function ResultsPage() {
 
         {tab === 'research' && (
           <div className="space-y-4">
-            {state.isLoading && <Spinner label="Cargando estado de la investigación…" />}
-            {state.error && <ErrorBox message="El estado de la investigación aún no está disponible." />}
+            {(state.isLoading || experiment.isLoading) && <Spinner label="Cargando resultados de la investigación…" />}
+            {state.error && experiment.error && <ErrorBox message="El estado de la investigación aún no está disponible." />}
+            <Section title="Hipótesis"><p className="text-sm text-gray-300">{ex?.hypothesis || st.hypothesis || '—'}</p></Section>
+            {ex && (
+              <>
+                <VerdictPanel report={ex} />
+                <WarningsPanel report={ex} />
+                <MetricsPanel report={ex} />
+                <DataPanel report={ex} />
+                <AnalysisPanel report={ex} />
+                <AttemptsPanel report={ex} />
+                {correctionCount(ex) === 0 && ex.verdict && <CorrectionsPanel report={ex} />}
+              </>
+            )}
             {!state.isLoading && !state.error && (
               <>
-                <Section title="Hipótesis"><p className="text-sm text-gray-300">{st.hypothesis || '—'}</p></Section>
                 <Section title="Revisión de literatura">
                   {isEmpty(st.literature_review) ? <p className="text-sm text-gray-500">Sin datos de literatura.</p> : (
                     <div className="space-y-3 text-sm text-gray-300">
@@ -228,11 +256,20 @@ export function ResultsPage() {
                     </div>
                   )}
                 </Section>
-                <Section title="Diseño experimental">{isEmpty(st.experiment_plan) ? <p className="text-sm text-gray-500">Sin plan experimental.</p> : <Pre>{pretty(st.experiment_plan)}</Pre>}</Section>
-                <Section title="Ejecución">
-                  {isEmpty(st.execution_results) ? <p className="text-sm text-gray-500">No se ejecutó código.</p> : <Pre>{pretty(st.execution_results)}</Pre>}
+                <Section title="Datos en bruto">
+                  <div className="space-y-2">
+                    {[
+                      { label: 'Diseño experimental', value: st.experiment_plan, empty: 'Sin plan experimental.' },
+                      { label: 'Ejecución', value: st.execution_results, empty: 'No se ejecutó código.' },
+                      { label: 'Análisis', value: st.analysis, empty: 'Sin análisis.' },
+                    ].map((b) => (
+                      <details key={b.label}>
+                        <summary className="text-sm text-gray-400 cursor-pointer hover:text-gray-200">{b.label} (JSON)</summary>
+                        <div className="mt-2">{isEmpty(b.value) ? <p className="text-sm text-gray-500">{b.empty}</p> : <Pre>{pretty(b.value)}</Pre>}</div>
+                      </details>
+                    ))}
+                  </div>
                 </Section>
-                <Section title="Análisis">{isEmpty(st.analysis) ? <p className="text-sm text-gray-500">Sin análisis.</p> : <Pre>{pretty(st.analysis)}</Pre>}</Section>
               </>
             )}
           </div>

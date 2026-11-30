@@ -149,23 +149,29 @@ split, print the metrics, the SEED_RESULTS lines and the RESULTS_JSON line (no f
             context.artifacts["experiment_code"] = code
         else:
             result = await self._sandbox.execute_python(code, filename="experiment.py")
-            good = (code, result) if result.status.name == "SUCCESS" else None  # last run that worked
+            attempts = [_attempt_record(1, code, result)]  # every script run, for the dashboard
+            good = (code, result, 1) if result.status.name == "SUCCESS" else None  # last run that worked
             while self._bug_count < self._max_debug_iterations:
                 problem = self._problem(result)
                 if not problem:
                     break
+                attempts[-1]["problem"] = problem[-3000:]
                 fixed = await self._debug_and_fix(code, result, problem)
                 if not fixed:
                     break
                 code = fixed
                 result = await self._sandbox.execute_python(code, filename="experiment.py")
+                attempts.append(_attempt_record(len(attempts) + 1, code, result))
                 if result.status.name == "SUCCESS":
-                    good = (code, result)
+                    good = (code, result, len(attempts))
+            used = len(attempts)
             if result.status.name != "SUCCESS" and good is not None:
                 # an improvement request (real data, distinct methods, seeds) broke a script that worked: keep that one
-                code, result = good
+                code, result, used = good
                 results["kept_earlier_run"] = ("A later fix attempt failed; the results come from the last run that "
                                                "completed successfully.")
+            attempts[used - 1]["used"] = True
+            results["attempts"] = attempts
             self._store_result(results, result)
             context.artifacts["experiment_code"] = code
             for path in result.artifacts:
@@ -542,3 +548,12 @@ _DOWNLOAD_ERROR = re.compile(r"HTTP Error \d{3}|URLError|HTTPError|Name or servi
                              r"Connection (?:refused|reset)|timed out|OpenMLError|could not (?:download|fetch|load)",
                              re.IGNORECASE)
 _METRIC_LINE = re.compile(r"^\s*([A-Za-z][\w \-./()]{0,60}?)\s*[:=]\s*(-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)\s*$", re.MULTILINE)
+
+
+def _attempt_record(n: int, code: str, result) -> dict:
+    """One run of the experiment script as the dashboard shows it: the code, how it ended and its output (tails).
+    ``problem`` (what the next fix was asked to solve) and ``used`` (the run the results come from) are added later."""
+    return {"attempt": n, "code": code, "status": result.status.name.lower(),
+            "seconds": round(float(getattr(result, "execution_time_seconds", 0) or 0), 1),
+            "stdout": (result.stdout or "")[-2000:],
+            "stderr": (result.stderr or result.error_traceback or "")[-2000:]}
