@@ -87,6 +87,8 @@ running is marked failed and its steps can be re-run. Finished jobs can be clean
 |---------------|-------------|
 | `GET /results/{id}/paper` | Title, abstract, sections, references (cited / not cited), citation report, hypothesis verdict, paper versions, PDF availability |
 | `GET /results/{id}/experiment` | The experiment report (below) |
+| `GET /results/{id}/reproducibility` | `{manifest, canReproduce, running, reproductions}` — the run's `manifest.json` and its re-runs, newest first (see [Execution](execution.md)) |
+| `POST /results/{id}/reproduce` | Re-run the experiment in a fresh sandbox in the background (202); 409 while the job or another re-run is running, or without a script |
 | `GET /results/{id}/review` | Review rounds with scores per criterion, weaknesses, required changes and the decision |
 | `GET /results/{id}/artifacts` | Files of the job (`.pdf`, `.tex`, `.bib`, `.py`, `.csv`, `.json`, `.md`, images) |
 | `GET /results/{id}/artifacts/{artifactId}/download` | Download one file |
@@ -125,5 +127,6 @@ Every message is `{"type", "payload", "timestamp"}`; the dashboard uses them to 
 | `agent_status_change` | `agentId`, `previousStatus`, `newStatus`, `reason` |
 | `cost_update` | `pipelineId`, `tokensSinceLastUpdate`, `totalTokens`, `costUsd` (after each LLM call) |
 | `log_entry` | One log line (`pipelineId`, `agent`, `text`, `type`, …) |
+| `reproduction_update` | `pipelineId`, `status` (`running`, `done`) |
 
 Slow clients drop events rather than block the pipeline.

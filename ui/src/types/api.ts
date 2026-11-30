@@ -144,7 +144,7 @@ export interface ApiError {
 
 // WebSocket event types
 export interface WsEvent {
-  type: 'pipeline_update' | 'step_update' | 'log_entry' | 'agent_status_change' | 'cost_update' | 'paper_ready';
+  type: 'pipeline_update' | 'step_update' | 'log_entry' | 'agent_status_change' | 'cost_update' | 'paper_ready' | 'reproduction_update';
   payload: Record<string, any>;
   timestamp: string;
 }
@@ -178,3 +178,68 @@ export interface CostUpdatePayload {
   costUsd: string;
 }
 
+
+// ─── Reproducibility (`GET /results/{id}/reproducibility`) ───
+
+export interface ExperimentEnvironment {
+  python?: string;
+  platform?: string;
+  image?: string;
+  packages?: Record<string, string | null>;
+}
+
+export interface DataFile { path: string; bytes: number; sha256: string }
+
+/** `manifest.json`: what the run depended on (snake_case, as written to disk). */
+export interface ReproManifest {
+  manifest_version: number;
+  created_at: string;
+  kiwis: { version?: string; commit?: string; dirty?: boolean };
+  /** Rebuilt for a run recorded before manifests existed: no version, environment or data hashes. */
+  reconstructed?: boolean;
+  research_topic: string;
+  hypothesis: string;
+  models: Record<string, { provider: string; model: string; temperature: number; max_tokens: number }>;
+  sandbox: {
+    mode?: string; timeout_seconds?: number; memory_mb?: number; network_isolated?: boolean; dataset_discovery?: boolean;
+    used: { kind?: string; network?: boolean };
+  };
+  experiment: {
+    status: string | null;
+    code_file: string;
+    code_sha256: string | null;
+    seeds: (number | string)[];
+    data_sources: string[];
+    dataset: string | null;
+    data_files: DataFile[];
+    environment: ExperimentEnvironment;
+    metrics: Record<string, number | null>;
+  };
+}
+
+export type ReproOverall = 'identical' | 'consistent' | 'different' | 'failed';
+export type ReproMetricStatus = 'identical' | 'within_noise' | 'different' | 'missing' | 'new' | 'obsolete';
+
+export interface Reproduction {
+  id: string;
+  created_at: string;
+  seconds: number;
+  status: string;
+  overall: ReproOverall;
+  sandbox: { kind?: string; network?: boolean };
+  metrics: { metric: string; original: number | null; reproduced: number | null; diff: number | null; std?: number | null; status: ReproMetricStatus }[];
+  verdict: { original: HypothesisVerdict | null; reproduced: HypothesisVerdict | null };
+  /** Recorded by an older Kiwis (not parsed from the output any more): shown, not compared. */
+  obsolete_metrics?: string[];
+  environment_changes: { what: string; original: string | null; reproduced: string | null }[];
+  data_changes: { path: string; change: 'added' | 'removed' | 'modified' }[];
+  seeds: (number | string)[];
+  stderr: string;
+}
+
+export interface ReproducibilityReport {
+  manifest: ReproManifest | null;
+  canReproduce: boolean;
+  running: boolean;
+  reproductions: Reproduction[];
+}

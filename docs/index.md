@@ -8,7 +8,7 @@ Start with the [README](../README.md) for installation and a first run, then:
 | Section | Contents |
 |---------|----------|
 | [Architecture](architecture.md) | Design, data flow, what is trusted to models and what to code, security |
-| [CLI](cli.md) | `kiwis research`, `check`, `serve`, `init`, `generate` |
+| [CLI](cli.md) | `kiwis research`, `check`, `reproduce`, `serve`, `init`, `generate` |
 | [Contributing](contributing.md) | Development setup, tests, principles, extending Kiwis |
 
 API reference:
@@ -18,7 +18,7 @@ API reference:
 | [Agents](api-reference/agents.md) | The seven agents, the experiment contract, statistics and verdicts |
 | [Orchestrator](api-reference/orchestrator.md) | `ResearchPipeline`, `PipelineState`, review loop, `AgentFactory` |
 | [Papers](api-reference/papers.md) | References, citation verification, hypothesis and dataset checks |
-| [Execution](api-reference/execution.md) | Docker and isolated sandboxes, dataset discovery |
+| [Execution](api-reference/execution.md) | Docker and isolated sandboxes, dataset discovery, reproducibility |
 | [Memory](api-reference/memory.md) | Chroma / Qdrant / pgvector literature memory |
 | [Models](api-reference/models.md) | LLM providers, usage and cost tracking |
 | [Config](api-reference/config.md) | Settings, YAML layout, environment variables |

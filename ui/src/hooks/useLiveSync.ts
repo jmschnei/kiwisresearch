@@ -64,6 +64,7 @@ export function useLiveSync(): void {
             qc.invalidateQueries({ queryKey: queryKeys.review(p.pipelineId) });
             qc.invalidateQueries({ queryKey: queryKeys.artifacts(p.pipelineId) });
             qc.invalidateQueries({ queryKey: queryKeys.experiment(p.pipelineId) });
+            qc.invalidateQueries({ queryKey: queryKeys.reproducibility(p.pipelineId) });
           }
           break;
         case 'step_update':
@@ -82,6 +83,9 @@ export function useLiveSync(): void {
           break;
         case 'agent_status_change':
           qc.invalidateQueries({ queryKey: queryKeys.agents });
+          break;
+        case 'reproduction_update':
+          qc.invalidateQueries({ queryKey: queryKeys.reproducibility(p.pipelineId) });
           break;
       }
     });

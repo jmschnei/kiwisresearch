@@ -218,6 +218,22 @@ def create_app(
         """The experiment in readable form: verdict, metrics, data used, quality warnings, runs and corrections."""
         return _ok(views.experiment_view(job_or_404(pipeline_id)))
 
+    @app.get(f"{PREFIX}/results/{{pipeline_id}}/reproducibility")
+    async def get_reproducibility(pipeline_id: str):
+        """The run's manifest (code hash, seeds, data, environment, models) and its re-runs, newest first."""
+        job = job_or_404(pipeline_id)
+        return _ok(views.reproducibility_view(job, manager._settings_for(job.request), manager.reproducing(job)))
+
+    @app.post(f"{PREFIX}/results/{{pipeline_id}}/reproduce", status_code=202)
+    async def post_reproduce(pipeline_id: str):
+        """Re-run the experiment in a fresh sandbox and compare it with the recorded results (in the background)."""
+        job_or_404(pipeline_id)
+        try:
+            manager.reproduce(pipeline_id)
+        except ValueError as e:
+            raise HTTPException(409, str(e))
+        return _ok({"pipelineId": pipeline_id, "status": "running"})
+
     @app.get(f"{PREFIX}/results/{{pipeline_id}}/review")
     async def get_review(pipeline_id: str):
         return _ok(views.review_view(job_or_404(pipeline_id)))

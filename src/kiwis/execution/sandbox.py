@@ -35,6 +35,19 @@ class CodeSandbox(abc.ABC):
     network_enabled: bool = False
     """Whether code run here may reach the internet. Agents adapt their prompts to it (download real data or not)."""
 
+    kind: str = "unknown"
+    """Short name of the sandbox type ("docker", "isolated"), recorded in the reproducibility manifest."""
+
+    @property
+    def work_dir(self) -> Optional[str]:
+        """Host directory holding the files of the last run (script, downloaded data), or None if not on the host."""
+        return None
+
+    async def environment(self) -> dict:
+        """Python version, platform and versions of the experiment libraries where code runs here ({} if unknown).
+        Recorded so a later re-run can tell whether a different result comes from a different environment."""
+        return {}
+
     @abc.abstractmethod
     async def initialize(self) -> None:
         """Prepare the sandbox (pull images, create envs, etc.)."""

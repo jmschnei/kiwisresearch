@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import re
 import time
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
@@ -203,10 +202,6 @@ def config_view(settings) -> dict:
     }
 
 
-# Printed run settings that the metric parser picks up ("seed: 2", "n_seeds = 5"); not results.
-_NOT_A_METRIC = re.compile(r"(?:random[_ ]?)?seeds?|n[_ ]?seeds|num[_ ]?seeds|random[_ ]?state|n[_ ]?runs", re.IGNORECASE)
-
-
 def _num(v):
     """A JSON-safe float (inf/nan -> None)."""
     import math
@@ -220,14 +215,14 @@ def experiment_view(job: Job) -> dict:
     from ..agents.data_analyst_agent import (has_results, hypothesis_outcome, identical_variants, metric_roles,
                                              proposed_copies)
     from ..agents.engineer_agent import implausible_metrics
-    from ..agents.statistics import seeds_vary
+    from ..agents.statistics import is_run_setting, seeds_vary
     from ..papers.dataset_check import dataset_mismatch, used_candidate, used_dataset
 
     state = job.state
     results = state.execution_results or {}
     hypothesis = state.hypothesis or ""
     metrics = {k: v for k, v in (results.get("metrics") or {}).items()
-               if _num(v) is not None and not _NOT_A_METRIC.fullmatch(k.strip())}
+               if _num(v) is not None and not is_run_setting(k)}
     stats = results.get("metric_stats") or {}
     runs = results.get("per_seed") or []
     ran = has_results(results)
@@ -334,3 +329,34 @@ def experiment_view(job: Job) -> dict:
         "attempts": attempts,
         "corrections": corrections,
     }
+
+
+def _json_safe(value):
+    """``value`` with every non-finite float replaced by None (JSON has no NaN / Infinity)."""
+    if isinstance(value, dict):
+        return {k: _json_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(v) for v in value]
+    return _num(value) if isinstance(value, float) else value
+
+
+def reproducibility_view(job: Job, settings, running: bool) -> dict:
+    """The run's manifest (the saved ``manifest.json``, else built now) and its re-runs, newest first."""
+    import json
+    from ..execution.reproducibility import build_manifest, experiment_code, list_reproductions
+
+    path = job.output_dir / "manifest.json"
+    manifest = None
+    if path.exists():
+        try:
+            manifest = json.loads(path.read_text())
+        except (OSError, json.JSONDecodeError):
+            manifest = None
+    if manifest is None and (job.state.execution_results or {}).get("status"):
+        manifest = build_manifest(job.state, settings)
+    return _json_safe({
+        "manifest": manifest,
+        "canReproduce": bool(experiment_code(job.state)) and job.status in ("completed", "failed") and not running,
+        "running": running,
+        "reproductions": list_reproductions(job.output_dir),
+    })

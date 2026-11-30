@@ -9,6 +9,7 @@ import { useArtifacts, useExperiment, usePaper, usePipeline, useReview } from '@
 import {
   AnalysisPanel, AttemptsPanel, CorrectionsPanel, DataPanel, MetricsPanel, VerdictBadge, VerdictPanel, WarningsPanel, correctionCount,
 } from '@/components/results/ExperimentPanels';
+import { ReproducibilityPanel } from '@/components/results/ReproducibilityPanel';
 import { API_ORIGIN, ApiError, resultsApi } from '@/services/api';
 import { CONSENSUS_LABEL, formatUsd } from '@/lib/format';
 
@@ -241,6 +242,7 @@ export function ResultsPage() {
                 <DataPanel report={ex} />
                 <AnalysisPanel report={ex} />
                 <AttemptsPanel report={ex} />
+                {id && <ReproducibilityPanel pipelineId={id} />}
                 {correctionCount(ex) === 0 && ex.verdict && <CorrectionsPanel report={ex} />}
               </>
             )}

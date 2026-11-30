@@ -17,6 +17,14 @@ from typing import Optional
 ALPHA = 0.05
 MIN_SEEDS = 3
 
+# Run settings the scripts print next to their metrics ("seed: 2", "n_seeds = 5"); they are not results.
+_RUN_SETTING = re.compile(r"(?:random[_ ]?)?seeds?|n[_ ]?seeds|num[_ ]?seeds|random[_ ]?state|n[_ ]?runs", re.IGNORECASE)
+
+
+def is_run_setting(name: str) -> bool:
+    """Whether a printed "metric" is really a run setting such as the seed."""
+    return bool(_RUN_SETTING.fullmatch(name.strip()))
+
 
 def parse_seed_results(stdout: str) -> list[dict]:
     """The flat numeric objects of all ``SEED_RESULTS:`` lines (JSON or a printed Python dict), in order; a repeated

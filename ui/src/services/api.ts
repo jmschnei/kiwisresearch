@@ -10,6 +10,7 @@ import type {
   CostHistoryPoint,
   CostSnapshot,
   ExperimentReport,
+  ReproducibilityReport,
   TopicSuggestion,
   CreateResearchRequest,
   PaperResult,
@@ -108,6 +109,8 @@ export const resultsApi = {
   paper: (id: string) => request<PaperResult>(`/results/${id}/paper`),
   review: (id: string) => request<ReviewScores>(`/results/${id}/review`),
   experiment: (id: string) => request<ExperimentReport>(`/results/${id}/experiment`),
+  reproducibility: (id: string) => request<ReproducibilityReport>(`/results/${id}/reproducibility`),
+  reproduce: (id: string) => request<{ pipelineId: string; status: string }>(`/results/${id}/reproduce`, json('POST')),
   artifacts: (id: string) => request<Artifact[]>(`/results/${id}/artifacts`),
   artifactUrl: (id: string, artifactId: string) =>
     `${API_BASE}/results/${id}/artifacts/${encodeURIComponent(artifactId)}/download`,

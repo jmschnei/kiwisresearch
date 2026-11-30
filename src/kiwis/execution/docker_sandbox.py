@@ -208,6 +208,32 @@ WORKDIR /workspace
         result.artifacts = [pdf] if os.path.exists(pdf) else []
         return result
 
+    kind = "docker"
+
+    @property
+    def work_dir(self) -> str:
+        return os.path.join(self._base_dir, "work")
+
+    async def environment(self) -> dict:
+        """Versions inside the sandbox image (one short container without network), plus the image ID. Cached:
+        the image does not change during a run. {} if Docker fails."""
+        if getattr(self, "_environment", None) is not None:
+            return self._environment
+        from .reproducibility import PROBE_CODE, parse_probe
+        env: dict = {}
+        try:
+            await self._ensure_image()
+            rc, out, _ = await self._docker("run", "--rm", "--network", "none", self._image_name,
+                                            "python", "-c", PROBE_CODE, timeout=120)
+            env = parse_probe(out.decode(errors="replace")) if rc == 0 else {}
+            rc, image_id, _ = await self._docker("image", "inspect", "-f", "{{.Id}}", self._image_name, timeout=30)
+            if env and rc == 0:
+                env["image"] = f"{self._image_name}@{image_id.decode().strip()}"
+        except Exception:  # noqa: BLE001 - the manifest is best effort
+            env = {}
+        self._environment = env
+        return env
+
     async def copy_to_sandbox(self, src_path: str, dest_path: str) -> bool:
         """Stage a host file; it is copied into the container on the next run."""
         try:

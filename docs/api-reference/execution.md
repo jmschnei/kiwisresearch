@@ -67,6 +67,7 @@ DockerSandbox(base_dir=None, timeout=600, memory_mb=4096, network=False,
   plotly) is built on first use and kept.
 - `compile_latex` uses `latexmk` in `latex_image`, always without network.
 - `docker_available(timeout=5.0)` — whether a daemon answers `docker info`.
+- `environment()` runs a short container without network to read the library versions (cached per instance).
 
 With `network=True` the bridge network also reaches your local network; see the README's sandbox section.
 
@@ -106,3 +107,46 @@ from the topic and hypothesis. Everything is best effort: a network error just y
 
 Used only when the sandbox has network access and `sandbox.dataset_discovery` is true. The candidates are saved in
 `execution_results["dataset_candidates"]` and shown in the dashboard.
+
+---
+
+## Reproducibility — `execution/reproducibility.py`
+
+Records what an experiment depended on and re-runs it to check that its results hold.
+
+**At run time** the engineer stores `execution_results["reproducibility"]` (`experiment_record`): the SHA-256 of the
+script, the seeds, the sandbox (`kind`, `network`), the environment (`sandbox.environment()`: Python, platform, numpy /
+pandas / scipy / scikit-learn / matplotlib versions, and the image ID for Docker) and the files the script saved under
+`./data/` with their sizes and SHA-256 (`data_files`). Every `CodeSandbox` exposes `kind`, `work_dir` and
+`environment()` for this.
+
+**After the run** `write_manifest(state, settings, out_dir)` writes `manifest.json` (and `experiment.py`) next to the
+results — the CLI for each run folder, the API for each job:
+
+| Key | Content |
+|-----|---------|
+| `kiwis` | Version, git commit and whether the checkout had local changes |
+| `research_topic`, `hypothesis` | |
+| `models` | Provider, model, temperature and max tokens of each agent |
+| `sandbox` | Configured mode, timeout, memory, network, dataset discovery; `used` (kind and network of the actual sandbox) |
+| `experiment` | `status`, `code_sha256`, `seeds`, `data_sources`, `dataset`, `data_files`, `environment`, `metrics`, `metric_stats` |
+| `reconstructed` | `true` for runs recorded before this feature: rebuilt from the saved results, so the Kiwis version, models and sandbox configuration (which would be today's) are left out |
+
+The manifest is written once per experiment: later saves of a job keep it unless the experiment script changed.
+
+**Re-running**: `await reproduce(state, settings, out_dir)` runs the script whose results were reported
+(`experiment_code(state)`: the attempt marked `used`) in a fresh sandbox built from `settings.sandbox` with the original
+network access, parses its output exactly like the engineer (`parse_run_metrics`), and returns (and writes to
+`out_dir/reproduction.json`) a report:
+
+| Key | Content |
+|-----|---------|
+| `overall` | `identical`, `consistent` (identical or within noise), `different`, `failed` |
+| `metrics` | Per metric: `original`, `reproduced`, `diff`, `std` (original seed-to-seed), `status`: `identical`, `within_noise`, `different`, `missing`, `new`, `obsolete`. Run settings such as `seed` are skipped |
+| `obsolete_metrics` | Recorded metrics that the current parser does not take from the original output either (older Kiwis versions also recorded loose single-seed lines). Shown but not compared; the original verdict is recomputed without them |
+| `verdict` | Hypothesis verdict of the original and of the re-run |
+| `environment_changes`, `data_changes` | Library / Python / image versions and downloaded files that differ (empty when the original run has no record to compare with) |
+| `status`, `seconds`, `sandbox`, `seeds`, `stdout`, `stderr`, `code_sha256` | |
+
+Helpers: `compare_metrics`, `environment_changes`, `data_changes`, `list_reproductions(run_dir)`,
+`new_reproduction_dir(run_dir)`, `format_report(report)`, `build_manifest`, `PROBE_CODE` / `parse_probe`.

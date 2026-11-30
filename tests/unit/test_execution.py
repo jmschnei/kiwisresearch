@@ -106,3 +106,14 @@ def test_truncated_paper_keeps_the_outer_object_and_drops_token_loops():
     assert data["title"] == "T" and data["sections"] == {"intro": "I."}
     assert clean_repetition("Table: \\hline \\hline \\hline \\hline \\hline \\hline end.") == "Table: \\hline end."
     assert clean_repetition("a & & & & & & b.") == "a & & & & & & b."
+
+
+def test_isolated_sandbox_runs_with_a_relative_base_dir(tmp_path, monkeypatch):
+    """`kiwis research` passes a relative run folder (output/runs/...): the script path must not be resolved twice."""
+    import asyncio
+    from kiwis.execution.isolated_sandbox import IsolatedSandbox
+    monkeypatch.chdir(tmp_path)
+    box = IsolatedSandbox(base_dir="output/runs/x/sandbox")
+    result = asyncio.run(box.execute_python("print('ok')", filename="experiment.py"))
+    assert result.status == ExecutionStatus.SUCCESS and result.stdout.strip() == "ok"
+    assert box.work_dir == str(tmp_path / "output/runs/x/sandbox/work")

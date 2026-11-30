@@ -78,7 +78,8 @@ nothing else."""
   columns directly.
 - Prepare real data defensively: encode a string target to integers (LabelEncoder); handle numeric and
   string/categorical feature columns separately (ColumnTransformer: imputer for numbers, OrdinalEncoder for strings);
-  subsample large datasets to at most ~20000 rows right after loading (memory and time are limited).
+  subsample large datasets to at most ~20000 rows right after loading (memory and time are limited), with a fixed
+  seed (df.sample(n=20000, random_state=0)): an unseeded subsample gives different data, and results, on every run.
 - If the data needs domain tooling that is not installed (e.g. SMILES parsing without rdkit), derive simple
   features with pandas/numpy (string lengths, character counts) or use the numeric columns the file already has.
 - If the download fails, print the error and fall back to synthetic data, and say so in DATA_SOURCE. Put only the
@@ -173,6 +174,8 @@ split, print the metrics, the SEED_RESULTS lines and the RESULTS_JSON line (no f
             attempts[used - 1]["used"] = True
             results["attempts"] = attempts
             self._store_result(results, result)
+            from ..execution.reproducibility import experiment_record
+            results["reproducibility"] = await experiment_record(code, results, self._sandbox)
             context.artifacts["experiment_code"] = code
             for path in result.artifacts:
                 context.artifacts[os.path.basename(path)] = path
@@ -518,6 +521,11 @@ _ERROR_HINTS = [
     (re.compile(r"ModuleNotFoundError: No module named", re.IGNORECASE),
      "That package is not installed and cannot be installed: use numpy/pandas/scipy/scikit-learn instead."),
 ]
+
+
+def parse_run_metrics(stdout: str) -> tuple[dict, list, dict]:
+    """``(metrics, per-seed runs, stats)`` of a finished script run, exactly as the engineer records them."""
+    return EngineerAgent()._final_metrics(stdout)
 
 
 def implausible_metrics(metrics: dict) -> list[str]:

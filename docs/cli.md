@@ -10,6 +10,7 @@ Commands:
   init        Initialize a new Kiwis project
   research    Run the research pipeline
   check       Check that the configured models, sandbox and tools are ready
+  reproduce   Re-run the experiment of a finished run and compare the results
   serve       Run the dashboard API (FastAPI)
   generate    Scaffold a new custom agent module
 ```
@@ -87,8 +88,8 @@ kiwis research -c kiwis_config.yaml -n 3 --hypothesis "A GAT beats a random fore
    paper paths and the errors.
 
 A run folder contains the paper (`paper.tex`, `paper.pdf` when `pdflatex` is installed, earlier drafts
-`paper_v<n>.tex`), `references.bib`, the experiment's `sandbox/` files and figures, the LLM transcripts in `llm/`, and
-`state.json`.
+`paper_v<n>.tex`), `references.bib`, the experiment script (`experiment.py`) and its `sandbox/` files, the
+reproducibility `manifest.json`, the LLM transcripts in `llm/`, and `state.json`.
 
 ---
 
@@ -115,6 +116,32 @@ latency. The exit code is `0` when every required check passes, `1` otherwise.
 [OK  ] ollama:llama3.2:3b (ideation, librarian, ...): pulled; context window 16384, timeout 600s
 [WARN] pdflatex: not found: the paper is delivered as .tex only
 Ready to run.
+```
+
+---
+
+## `kiwis reproduce` — re-run an experiment
+
+```bash
+kiwis reproduce <RUN_DIR> [-c CONFIG]
+```
+
+| Argument | Default | Description |
+|----------|---------|-------------|
+| `run_dir` | — (required) | A finished run: `output/runs/<stamp>` or a dashboard job `output/jobs/<id>` (needs `state.json`) |
+| `-c, --config` | none | Config for the sandbox; without it, the built-in defaults with the same kind of sandbox (Docker / isolated) as the original run |
+
+Runs the script whose results were reported again, in a fresh sandbox with the network access the original had, and
+compares every metric (identical / within the original seed-to-seed noise / different / missing), the hypothesis
+verdict, the downloaded data files and the library versions. The report is printed and saved to
+`<RUN_DIR>/reproductions/<stamp>/reproduction.json`. Exit code `0` when the results were reproduced (identical or
+within noise), `1` otherwise.
+
+```
+REPRODUCED (within seed noise)  [4.9s, docker, network]
+  within_noise  test_f1_baseline_tfidf: 0.75597 -> 0.751486
+  within_noise  test_f1_proposed: 0.702622 -> 0.701766
+  hypothesis verdict: not_supported -> not_supported (same)
 ```
 
 ---

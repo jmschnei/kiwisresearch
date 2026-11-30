@@ -167,6 +167,7 @@ If a later fix breaks a script that had worked, the last successful run is kept 
 | `network` | Whether the sandbox had internet access |
 | `attempts` | Every script run: `attempt`, `code`, `status`, `seconds`, `stdout`, `stderr`, `problem` (sent to the next fix), `used` |
 | `kept_earlier_run` | Set when the results come from an earlier successful run |
+| `reproducibility` | Script SHA-256, seeds, sandbox, environment and hashed data files (see [Execution](execution.md)) |
 
 ---
 
