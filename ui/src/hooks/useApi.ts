@@ -18,6 +18,8 @@ export const queryKeys = {
   breakdown: (id: string) => ['breakdown', id] as const,
   paper: (id: string) => ['paper', id] as const,
   review: (id: string) => ['review', id] as const,
+  experiment: (id: string) => ['experiment', id] as const,
+  reproducibility: (id: string) => ['reproducibility', id] as const,
   artifacts: (id: string) => ['artifacts', id] as const,
   config: ['config'] as const,
   backend: ['backend-health'] as const,
@@ -74,6 +76,51 @@ export const useReview = (id: string | undefined, enabled = true) =>
     queryKey: queryKeys.review(id ?? ''),
     queryFn: () => resultsApi.review(id!),
     enabled: !!id && enabled,
+    retry: false,
+  });
+
+export const useExperiment = (id: string | undefined, enabled = true) =>
+  useQuery({
+    queryKey: queryKeys.experiment(id ?? ''),
+    queryFn: () => resultsApi.experiment(id!),
+    enabled: !!id && enabled,
+    retry: false,
+  });
+
+export const useReproducibility = (id: string | undefined, enabled = true) =>
+  useQuery({
+    queryKey: queryKeys.reproducibility(id ?? ''),
+    queryFn: () => resultsApi.reproducibility(id!),
+    enabled: !!id && enabled,
+    retry: false,
+    // while a re-run is going on, poll as a fallback in case the WebSocket event is missed
+    refetchInterval: (q) => (q.state.data?.running ? 5_000 : false),
+  });
+
+export function useReproduce() {
+  const qc = useQueryClient();
+  const onError = useErrorToast();
+  const push = useDashboardStore((s) => s.pushToast);
+  return useMutation({
+    mutationFn: (id: string) => resultsApi.reproduce(id),
+    onSuccess: (_d, id) => {
+      push('info', 'Re-ejecutando el experimento en un sandbox nuevo…');
+      qc.invalidateQueries({ queryKey: queryKeys.reproducibility(id) });
+    },
+    onError,
+  });
+}
+
+export const useCostHistory = (days = 30) =>
+  useQuery({ queryKey: ['cost-history', days], queryFn: () => costApi.history(days), refetchInterval: 60_000 });
+
+/** Autocomplete for the library search: recent arXiv titles on what is being typed (debounced by the caller). */
+export const useSearchSuggestions = (topic: string) =>
+  useQuery({
+    queryKey: ['search-suggest', topic],
+    queryFn: () => searchApi.suggest(topic),
+    enabled: topic.trim().length >= 3,
+    staleTime: 10 * 60_000,
     retry: false,
   });
 

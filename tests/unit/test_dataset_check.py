@@ -8,7 +8,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent.parent / "src"))
 
 from kiwis.papers.dataset_check import (dataset_mismatch, fix_dataset_mentions, hypothesis_dataset, mismatch_note,
-                                        used_dataset)
+                                        used_candidate, used_dataset)
 
 HYP = "GCNs achieve better MAE than traditional graph-based methods on Molecular Projections dataset"
 RESULTS = {"status": "success", "data_sources": ["HUBioDataLab/esol (verified dataset)"],
@@ -30,6 +30,18 @@ def test_used_dataset():
     assert used_dataset({"data_sources": ["Delaney solubility (https://x.org/a.csv)"]}) == "Delaney solubility"
     assert used_dataset({"data_sources": ["synthetic"]}) == "synthetic data"
     assert used_dataset({}) is None
+
+
+def test_used_candidate():
+    assert used_candidate(RESULTS) == "HUBioDataLab/esol (esol.csv)"
+    mnist = {"data_sources": ["MNIST (OpenML id 554)"], "dataset_candidates": [
+        {"name": "mnist_784 (OpenML id 554, version 1)"}, {"name": "Kuzushiji-MNIST (OpenML id 41982, version 1)"},
+        {"name": "Fashion-MNIST (OpenML id 40996, version 1)"}, {"name": "x/MindBigData2022_MNIST_MU (test.csv)"}]}
+    assert used_candidate(mnist) == "mnist_784 (OpenML id 554, version 1)"  # not every name containing "MNIST"
+    assert used_candidate({**mnist, "data_sources": ["OpenML id 5540"]}) is None
+    assert used_candidate({"data_sources": ["ESOL https://e.org/esol.csv"], "dataset_candidates": [{"name": "ESOL"}]}) == "ESOL"
+    assert used_candidate({**RESULTS, "data_sources": ["synthetic data"]}) is None
+    assert used_candidate({}) is None
 
 
 def test_mismatch():

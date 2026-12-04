@@ -691,6 +691,9 @@ def test_a_broken_improvement_does_not_lose_a_working_run():
     assert box.runs >= 2 and out.data["experiment_status"] == "completed_after_debug"
     assert results["metrics"] == {"mae_proposed": 0.5} and "kept_earlier_run" in results
     assert state.artifacts["experiment_code"] == "print('v1')\n"  # the code of the run that worked
+    attempts = results["attempts"]  # every run is recorded for the dashboard; the first one is the one used
+    assert len(attempts) == box.runs and attempts[0]["used"] and attempts[0]["problem"]
+    assert attempts[-1]["status"] == "failed" and "requests" in attempts[-1]["stderr"] and not attempts[-1].get("used")
     assert all("SIMPLIFY" not in p for p in llm.prompts[:2])  # no "simplify" demand for a script that works
     assert "`requests` package is NOT installed" in EngineerAgent(sandbox=type("N", (), {"network_enabled": True})()).system_prompt()
 

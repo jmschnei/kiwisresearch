@@ -64,6 +64,29 @@ def used_dataset(results: dict) -> Optional[str]:
     return text or None
 
 
+def used_candidate(results: dict) -> Optional[str]:
+    """The name of the verified candidate the experiment loaded: the one whose OpenML id or repository its DATA_SOURCE
+    names; None for synthetic data or a source that is none of the candidates. Not a substring of the dataset name:
+    "MNIST" must not pick Fashion-MNIST or Kuzushiji-MNIST as well."""
+    sources = results.get("data_sources") or []
+    if not sources or "synthetic" in sources[0].lower():
+        return None
+    source = sources[0].lower()
+    names = [str(c.get("name", "")) for c in results.get("dataset_candidates") or [] if isinstance(c, dict)]
+    for name in names:
+        m = re.search(r"openml id (\d+)", name, re.IGNORECASE)
+        if m and re.search(rf"openml id {m.group(1)}\b", source):
+            return name
+    for name in sorted(names, key=lambda n: -len(n.split(" (")[0])):  # "adult_income_p" before "adult"
+        repo = name.split(" (")[0].lower()
+        if "/" in repo and repo in source:
+            return name
+    # a bare name ("ESOL https://..."): only as a whole word, and only when it names one candidate
+    named = [n for n in names if n.split(" (")[0]
+             and re.search(rf"(?<![\w-]){re.escape(n.split(' (')[0].lower())}(?![\w-])", source)]
+    return named[0] if len(named) == 1 else None
+
+
 def dataset_mismatch(hypothesis: str, results: dict) -> Optional[tuple[str, str]]:
     """(name in the hypothesis, dataset actually used) when they differ, else None."""
     named, used = hypothesis_dataset(hypothesis), used_dataset(results)

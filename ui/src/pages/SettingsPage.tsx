@@ -22,6 +22,15 @@ const Row = ({ label, children }: { label: string; children: React.ReactNode }) 
   </div>
 );
 
+const PIPELINE_LABELS: Record<string, string> = {
+  max_iterations: 'Iteraciones máximas',
+  hypothesis_generation_rounds: 'Rondas de generación de hipótesis',
+  literature_review_papers_max: 'Artículos máximos en la revisión',
+  peer_review_critique_rounds: 'Rondas de revisión por pares',
+  auto_submit_threshold: 'Umbral de envío automático',
+  max_paper_length: 'Longitud máxima del artículo (páginas)',
+};
+
 const fmtBytes = (n: number) => (n > 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n > 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.ceil(n / 1e3)} KB`);
 
 function StorageSection() {
@@ -166,6 +175,20 @@ export function SettingsPage() {
             <Section title="Entorno de ejecución">
               <Row label="Sandbox">{cfg.sandbox.mode}</Row>
               <Row label="Timeout">{cfg.sandbox.timeout_seconds}s</Row>
+              <Row label="Memoria del sandbox">{cfg.sandbox.memory_mb} MB</Row>
+              <Row label="GPU">{cfg.sandbox.gpu_available ? 'disponible' : 'no'}</Row>
+              <Row label="Acceso a internet del experimento">
+                {cfg.sandbox.network_isolated
+                  ? <Badge label="Aislado (sin red)" variant="gray" dot />
+                  : <Badge label="Con internet" variant="green" dot />}
+              </Row>
+              <Row label="Búsqueda de datasets reales">
+                {cfg.sandbox.dataset_discovery === false
+                  ? <Badge label="Desactivada" variant="gray" dot />
+                  : cfg.sandbox.network_isolated
+                    ? <Badge label="Activada · sin efecto (sin red)" variant="yellow" dot />
+                    : <Badge label="Activada" variant="green" dot />}
+              </Row>
               {cfg.services?.semanticScholar && (
                 <Row label="Semantic Scholar">
                   {cfg.services.semanticScholar.configured
@@ -174,6 +197,17 @@ export function SettingsPage() {
                 </Row>
               )}
               <Row label="Memoria vectorial">{cfg.memory.enabled ? `${cfg.memory.vector_store} (${cfg.memory.urlConfigured ? 'servidor configurado' : cfg.memory.persist_dir})` : 'desactivada'}</Row>
+              <p className="text-[11px] text-gray-600 mt-3">
+                Con <code className="terminal-font text-cyber-cyan">sandbox.network_isolated: false</code> el código del experimento puede descargar datos; con{' '}
+                <code className="terminal-font text-cyber-cyan">sandbox.dataset_discovery: true</code> además se buscan datasets reales en OpenML y Hugging Face
+                y solo se ofrecen al ingeniero los que se verifican. Se cambian en <code className="terminal-font">kiwis_config.yaml</code> y requieren reiniciar el servidor.
+              </p>
+            </Section>
+
+            <Section title="Pipeline de investigación">
+              {Object.entries(cfg.pipeline).map(([k, v]) => (
+                <Row key={k} label={PIPELINE_LABELS[k] ?? k}>{v == null ? '—' : String(v)}</Row>
+              ))}
             </Section>
             {cfg.services?.semanticScholar && !cfg.services.semanticScholar.configured && (
               <p className="text-[11px] text-gray-600 -mt-3 px-1">

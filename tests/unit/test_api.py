@@ -477,3 +477,59 @@ def test_config_reports_semantic_scholar_key_without_leaking_it(tmp_path, monkey
         r = c.get("/api/v1/config")
         assert r.json()["data"]["services"]["semanticScholar"]["configured"] is True
         assert "s3cret-key-value" not in r.text
+
+
+def test_experiment_view_reports_verdict_data_warnings_and_corrections(tmp_path):
+    from kiwis.api import views
+    with TestClient(make_app(tmp_path)) as c:
+        pid = launch(c)
+        wait_for(c, pid)
+        empty = c.get(f"/api/v1/results/{pid}/experiment").json()["data"]
+        assert empty["verdict"] is None and empty["metrics"] == []
+
+        job = c.app.state.manager.get(pid)
+        st = job.state
+        st.hypothesis = "Attention GNNs reduce MAE compared to random forests on the Molecular Projections dataset"
+        runs = [{"test_mae_proposed": 0.40 + d, "test_mae_baseline": 0.50 + d} for d in (0, 0.01, -0.01, 0.02, 0)]
+        st.execution_results = {
+            "status": "completed_after_debug", "debug_iterations": 1, "stdout": "ok",
+            "metrics": {"test_mae_proposed": 0.404, "test_mae_baseline": 0.504, "seed": 4},
+            "metric_stats": {"test_mae_proposed": {"mean": 0.404, "std": 0.01, "n": 5},
+                             "test_mae_baseline": {"mean": 0.504, "std": 0.01, "n": 5}},
+            "per_seed": runs, "data_sources": ["ESOL https://example.org/esol.csv"],
+            "dataset_candidates": [{"name": "ESOL", "source": "openml", "url": "u", "rows": 1, "columns": 2,
+                                    "matched": "ESOL"}],
+            "kept_earlier_run": "kept",
+            "attempts": [{"attempt": 1, "code": "x", "status": "failure", "problem": "boom"},
+                         {"attempt": 2, "code": "y", "status": "success", "used": True}],
+        }
+        st.analysis = {"conclusions": ["c"], "corrected_conclusions": [{"original": "a", "corrected": "b"}]}
+        st.paper_draft = {"content": {"title": "T", "hypothesis_fixes": [
+            {"section": "abstract", "original": "We show X.", "replacement": "Not X."}],
+            "dataset_fixes": [{"section": "results", "replaced": "Molecular Projections", "with": "ESOL", "count": 2}]},
+            "citation_report": {"repairs": [{"section": "intro", "original": "A \\cite{fake}.", "cleaned": "A.",
+                                             "removed": ["fake"], "rewritten": "A, as known."}]}}
+
+        e = c.get(f"/api/v1/results/{pid}/experiment").json()["data"]
+        assert e["verdict"]["verdict"] == "supported" and e["verdict"]["comparisons"][0]["wins"] == 5
+        best = next(m for m in e["metrics"] if m["best"])
+        assert best["name"] == "test_mae_proposed" and best["role"] == "proposed" and best["std"] == 0.01
+        assert "seed" not in {m["name"] for m in e["metrics"]}  # a run setting, not a result
+        assert e["data"]["used"] == "ESOL" and e["data"]["chosen"] == "ESOL" and e["data"]["mismatch"] == {"named": "Molecular Projections", "used": "ESOL"}
+        assert {w["code"] for w in e["warnings"]} == {"kept_earlier_run"}
+        assert [a["attempt"] for a in e["attempts"]] == [1, 2] and e["attempts"][1]["used"]
+        cor = e["corrections"]
+        assert cor["conclusions"] == [{"before": "a", "after": "b"}]
+        assert cor["hypothesisClaims"][0]["after"] == "Not X." and cor["datasetNames"][0]["count"] == 2
+        assert cor["citations"][0] == {"section": "intro", "before": "A \\cite{fake}.", "after": "A, as known.",
+                                       "removed": ["fake"]}
+
+        # a single synthetic run with identical methods is flagged
+        st.execution_results = {"status": "success", "stdout": "ok", "data_sources": ["synthetic data"],
+                                "metrics": {"mae_proposed": 0.5, "mae_baseline": 0.5, "auc_proposed": 0.2}}
+        codes = {w["code"] for w in views.experiment_view(job)["warnings"]}
+        assert {"synthetic", "single_run", "implausible"} <= codes
+        assert views.experiment_view(job)["verdict"]["verdict"] in ("inconclusive", "mixed")
+
+        hist = c.get("/api/v1/costs/history").json()["data"]
+        assert len(hist) == 1 and hist[0]["pipelines"] == 1 and hist[0]["tokens"] == 7 * 1500

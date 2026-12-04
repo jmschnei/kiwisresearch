@@ -285,6 +285,30 @@ Every research job keeps its files in `output/jobs/<id>/`. Nothing is deleted un
 - **Automatic retention** in `kiwis_config.yaml`: `retention: {max_age_days: 90, max_jobs: 50}`. Applied at startup and
   whenever a job is created. Only completed/failed jobs are ever removed; running and paused ones never are.
 
+## Reproducibility
+
+Every run writes a `manifest.json` next to its results: Kiwis version and git commit, the model of each agent, the
+sandbox settings, the SHA-256 of the experiment script (saved as `experiment.py`), the seeds, the data it used with the
+hashes of the files it downloaded into `./data/`, the Python and library versions where it ran, and the metrics.
+
+To check that the results hold, re-run the same script in a fresh sandbox and compare:
+
+```bash
+kiwis reproduce output/runs/20261129-195141-1 -c kiwis_config.ollama.yaml
+# REPRODUCED (within seed noise)  [4.9s, docker, network]
+#   within_noise  test_f1_baseline_tfidf: 0.75597 -> 0.751486
+#   within_noise  test_f1_proposed: 0.702622 -> 0.701766
+#   hypothesis verdict: not_supported -> not_supported (same)
+```
+
+Each metric is *identical*, *within noise* (the difference is at most the original seed-to-seed standard deviation) or
+*different*; the report also says whether the hypothesis verdict changed and whether the downloaded data or the library
+versions differ — the usual reasons a result moves (one real case: a script subsampled its data without a seed, so
+every run trained on different rows). Without `-c` the run is repeated in the same kind of sandbox as the
+original. Runs recorded before this feature can be re-run too; their manifest is rebuilt from the saved results. Reports are kept in `<run>/reproductions/<timestamp>/reproduction.json`; the exit code is 0 when the results
+were reproduced. In the dashboard: **Results → Investigación → Reproducibilidad → Re-ejecutar experimento**
+(API: `GET /api/v1/results/{id}/reproducibility`, `POST /api/v1/results/{id}/reproduce`).
+
 ## Deployment (Docker Compose)
 
 ```bash
@@ -306,7 +330,7 @@ docker compose --profile pgvector up      # also PostgreSQL + pgvector (see belo
 
 ## Design Decisions
 
-1. **Agent Swarm Pattern**: Agents communicate via a shared state bus (`AgentSwarm`), enabling decoupled collaboration without tight coupling.
+1. **Shared pipeline state**: Agents communicate only through the `PipelineState`: each reads what earlier phases wrote and adds its own results (`state.json`).
 
 2. **DAG-based Pipeline**: The `ResearchPipeline` uses topological sorting to ensure correct execution order: Hypothesis → Literature → Experiment → Execution → Analysis → Writing → Review.
 
@@ -322,18 +346,13 @@ docker compose --profile pgvector up      # also PostgreSQL + pgvector (see belo
 
 ### Adding a New Agent
 
-```python
-# 1. Create agent class in src/kiwis/agents/
-class MyNewAgent(BaseAgent):
-    ROLE = "my_new_role"
-    
-    async def execute(self, context: AgentContext) -> AgentOutput:
-        # Implement your logic
-        
-# 2. Register in config/agents.yaml under agents.my_new_role
-
-# 3. Add pipeline node in orchestrator/pipeline.py add_node()
+```bash
+kiwis generate my_new_role -o src/kiwis/agents   # BaseAgent subclass to fill in
 ```
+
+Then add the role to `AgentRole` / `AgentRegistry` (`config/agents.py`), map it to the class in
+`AgentFactory._agent_classes()` and add a node in `ResearchPipeline.build_default_pipeline()`; see
+[docs/contributing.md](docs/contributing.md).
 
 ### Adding a New LLM Provider
 
@@ -344,17 +363,19 @@ class MyProvider(LLMProvider):
     async def generate_text(self, prompt, **kwargs) -> str: ...
     async def embed(self, texts) -> list[list[float]]: ...
 
-# 2. Register in llm_providers.yaml under providers.my_provider
+# 2. Add an LLMProviderType, register it in ProviderRegistry.with_defaults() and build it in
+#    models/factory.py:create_provider (see docs/contributing.md)
 ```
 
 ## Limitations & Future Work
 
 - [ ] Distributed execution across multiple sandbox instances
 - [ ] Model evaluation benchmarking suite
-- [ ] Integration with HuggingFace Datasets API
-- [ ] Automatic citation management (BibTeX import/export)
-- [ ] Web UI for monitoring pipeline progress
-- [ ] Experiment versioning and reproducibility tracking
+- [x] Real datasets from Hugging Face and OpenML (searched and verified before the experiment; CSV files only on Hugging Face)
+- [ ] Citation management: BibTeX export is done (`references.bib`); importing your own `.bib` is not
+- [x] Web UI for monitoring pipeline progress (`ui/`, `kiwis serve`)
+- [x] Experiment reproducibility tracking (manifest per run, `kiwis reproduce`)
+- [ ] Some settings are validated but not used yet (marked *not used* in [docs/api-reference/config.md](docs/api-reference/config.md))
 
 
 ## Local Models with Ollama 🏠
