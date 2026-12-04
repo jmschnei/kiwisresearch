@@ -65,8 +65,9 @@ nothing else."""
     ONLINE = """- Internet access is available: use REAL public data. If the request lists VERIFIED DATASETS, use one of them with
   its exact loading code and column names. Otherwise get the dataset named in the plan (or the closest public
   equivalent), preferring sources you can address by name over guessed URLs:
-  * OpenML: pandas.read_csv("https://www.openml.org/data/get_csv/<file id>", na_values=["?"]) (do NOT use
-    sklearn.datasets.fetch_openml: its ARFF parser fails in this sandbox)
+  * OpenML: copy this helper into the script and call read_openml(<file id>) (do NOT use
+    sklearn.datasets.fetch_openml: its ARFF parser fails in this sandbox; the old data/get_csv URL no longer exists):
+{openml_loader}
   * direct files from stable hosts, read with pandas.read_csv(url): MoleculeNet/DeepChem CSVs under
     https://deepchemdata.s3-us-west-1.amazonaws.com/datasets/ (e.g. delaney-processed.csv, SAMPL.csv, lipo.csv,
     BBBP.csv, tox21.csv.gz), UCI files under https://archive.ics.uci.edu/, raw GitHub files of well-known repos.
@@ -104,7 +105,9 @@ nothing else."""
         return bool(getattr(self._sandbox, "network_enabled", False))
 
     def system_prompt(self) -> str:
-        return self.SYSTEM_PROMPT.replace("{environment}", self.ONLINE if self.network else self.OFFLINE)
+        from ..execution.dataset_discovery import OPENML_LOADER
+        online = self.ONLINE.replace("{openml_loader}", f"```python\n{OPENML_LOADER}\n```")
+        return self.SYSTEM_PROMPT.replace("{environment}", online if self.network else self.OFFLINE)
 
     async def _ask(self, prompt: str) -> str:
         from ..models.base import ChatMessage, ModelConfig

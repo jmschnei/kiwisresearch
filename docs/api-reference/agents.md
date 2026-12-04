@@ -129,7 +129,7 @@ Writes **one self-contained Python script**, runs it in the sandbox and fixes it
 - Repeats split/train/evaluate for **5 seeds** (at least 3) and prints `SEED_RESULTS: {...}` per seed, then one
   `RESULTS_JSON: {...}` line with the means. No p-values (computed by the system), no figures.
 - **Offline** (`sandbox.network_isolated: true`): synthetic data or a bundled scikit-learn dataset.
-  **Online**: real public data — the verified datasets if any were found, otherwise OpenML CSVs, MoleculeNet, UCI,
+  **Online**: real public data — the verified datasets if any were found, otherwise OpenML (ARFF read with the `read_openml` helper), MoleculeNet, UCI,
   raw GitHub files; print the columns after loading and never guess column names.
 
 ### Dataset discovery (online only)

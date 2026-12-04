@@ -90,18 +90,27 @@ searches two open catalogues (no API keys) and returns only candidates **verifie
 names and a snippet that loads them into a DataFrame `df`:
 
 - **OpenML**: the list of active datasets (one request, cached per process) filtered by name, at most 200 000 rows;
-  verified with the feature list and the first bytes of the CSV export (`https://www.openml.org/data/get_csv/<id>`).
+  verified with the feature list and the header of the ARFF file (`https://www.openml.org/data/v1/download/<file id>`).
+  Scripts read that file with the `read_openml(file_id)` helper (`OPENML_LOADER`, shown in the engineer prompt): the
+  CSV export `data/get_csv` no longer exists, the Parquet copy needs pyarrow and `fetch_openml`'s ARFF parser fails
+  with the sandbox's pandas. Sparse ARFF datasets are skipped.
 - **Hugging Face Hub**: dataset search restricted to CSV files (the sandbox has pandas but no pyarrow), at most
   200 MB; verified by downloading the first bytes and reading the header (header-less files are detected).
 
 Search terms are, in order, the dataset names suggested by the engineer's model, the datasets of the plan, then words
-from the topic and hypothesis. Everything is best effort: a network error just yields fewer (or no) candidates.
+from the topic and hypothesis. A dataset found by a **partial** name match must also fit the experiment
+(`fits_context`): every word of its name that the search term does not explain has to be a number, a generic word
+(`subset`, `full`, `processed` …) or a word of the topic, hypothesis or dataset names — "KDD-CUP" no longer brings
+`KDDCup09_appetency` (a marketing table) to an intrusion-detection experiment. Everything is best effort: a network
+error just yields fewer (or no) candidates (the OpenML catalogue request is retried once).
 
 | Name | Description |
 |------|-------------|
 | `DatasetCandidate` | `source` (`openml` / `huggingface`), `name`, `load` (Python code), `columns`, `rows`, `target`, `url`, `note`, `matched` (the search term that found it) |
 | `find_datasets(plan, topic, hypothesis, names=())` | Default finder used by the engineer (`DatasetFinder()(...)`) |
 | `search_terms(...)`, `search_tiers(...)` | The search terms |
+| `context_tokens(*texts)`, `fits_context(name, term, context)` | The relevance check for partial name matches |
+| `OPENML_LOADER`, `arff_columns(sample)` | The `read_openml` helper scripts copy; the column names from an ARFF header |
 | `format_candidates(candidates)` | The "VERIFIED DATASETS" block of the engineer's prompt |
 | `label_columns(columns)` | Columns that look like the label (`label`, `target`, `class`, `attack`, `fraud`, …) |
 

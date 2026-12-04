@@ -44,8 +44,8 @@ def test_single_keywords_are_not_searched():
             return json.dumps({"data": {"dataset": [_entry(9, "graph-inference")]}}).encode()
         if "data/features/9" in url:
             return json.dumps({"data_features": {"feature": [{"name": "x"}]}}).encode()
-        if "data/get_csv/900" in url:
-            return b"x\n1\n"
+        if "data/v1/download/900" in url:
+            return b"@relation g\n@attribute x numeric\n@data\n1\n"
         if "api/datasets?search=" in url:
             return b"[]"
         raise AssertionError(url)
@@ -84,9 +84,10 @@ def _fake_web(fail_hf_file=False):
                 {"name": "smiles"}, {"name": "logS", "is_target": "true"}, {"name": "row", "is_row_identifier": "true"}]}}).encode()
         if "data/features" in url:
             raise RuntimeError("HTTP 404")  # unverifiable -> dropped
-        if "data/get_csv/200" in url:  # OpenML's CSV export of dataset 2: the columns as loaded
+        if "data/v1/download/200" in url:  # the ARFF file of dataset 2 (file id 200): its header names the columns
             assert max_bytes
-            return b"smiles,logS,row\nCCO,-0.77,1\n"
+            return (b"@relation esol\n@attribute smiles string\n@attribute 'logS' numeric\n@attribute row numeric\n"
+                    b"@data\nCCO,-0.77,1\n")
         if "api/datasets?search=" in url:
             return json.dumps([{"id": "lab/esol"}, {"id": "lab/gated", "gated": "auto"}]).encode()
         if "api/datasets/lab/esol" in url:
@@ -108,13 +109,13 @@ def test_finder_returns_only_verified_candidates():
     found = asyncio.run(DatasetFinder(get=get)({"datasets": [{"name": "ESOL"}]}, "aqueous solubility"))
     assert [c.source for c in found] == ["openml", "huggingface"]
     openml, hf = found
-    assert openml.load.endswith('pd.read_csv("https://www.openml.org/data/get_csv/200", na_values=["?"])  # missing values are "?"')
+    assert openml.load.startswith("df = read_openml(200)")
     assert openml.columns == ["smiles", "logS", "row"] and openml.target == "logS" and "fetch_openml" not in openml.load
     assert hf.url.endswith("/lab/esol/resolve/main/train.csv") and hf.columns == ["smiles", "logS"]
     assert "license: mit" in hf.note and "test.csv" in hf.note and "big.csv" not in hf.note
     assert not any("gated" in u for u in urls)
     text = format_candidates(found)
-    assert "VERIFIED DATASETS" in text and "data/get_csv/200" in text and 'pd.read_csv("https://' in text
+    assert "VERIFIED DATASETS" in text and "read_openml(200)" in text and 'pd.read_csv("https://' in text
 
     get, _ = _fake_web(fail_hf_file=True)
     found = asyncio.run(DatasetFinder(get=get)({"datasets": [{"name": "ESOL"}]}))
@@ -317,3 +318,71 @@ def test_partial_matches_keep_one_dataset_per_family():
            enumerate(["KDDCup09_appetency", "KDDCup09_churn", "KDDCup09_upselling", "kddcup"])]
     names = [e["name"] for e in openml_matches(cat, ["KDD-CUP", "kddcup09"], limit=4)]
     assert names == ["kddcup", "KDDCup09_appetency"]
+
+
+def test_partial_matches_must_fit_the_experiment():
+    """Names found by a partial match in real runs, for the topics they were found for."""
+    from kiwis.execution.dataset_discovery import context_tokens, fits_context
+
+    def ok(name, term, topic, names=()):
+        return fits_context(name, term, context_tokens(topic, list(names)))
+
+    intrusion = "network intrusion detection with anomaly detection methods"
+    assert not ok("KDDCup09_appetency", "KDD-CUP", intrusion, ["kddcup99"])  # a marketing table
+    assert ok("kdd_cup_1999", "KDD-CUP", intrusion) and ok("KDDCup99", "kddcup", intrusion)
+    sentiment = "sentiment classification of short product reviews"
+    assert not ok("IMDB.drama", "imdb", sentiment) and not ok("IMDb-Indonesian-Movies", "imdb", sentiment)
+    assert not ok("augmented-glue-sst2", "sst2", sentiment) and ok("SST2_Subset", "sst2", sentiment)
+    digits = "handwritten digit classification with small neural networks"
+    assert ok("mnist_784", "mnist", digits) and not ok("MindBigData2022_MNIST_MU", "mnist", digits)
+    assert not ok("mnist_rotation", "mnist", digits) and ok("Fashion-MNIST", "mnist", digits, ["fashion-mnist"])
+    fraud = "credit card fraud detection on imbalanced tabular transaction data"
+    assert ok("CreditCardSubset", "creditcard", fraud) and ok("creditcardfraudtraining", "creditcard", fraud)
+    assert ok("Creditcard-fraud-detection", "creditcard", fraud) and not ok("credit-card-clients", "credit card", fraud)
+    assert ok("adult_income_p", "adult", "income prediction from census data with gradient boosting")
+    assert ok("MoleculeNet_Lipophilicity", "lipophilicity", "graph neural networks for molecular property prediction")
+
+
+def test_finder_drops_partial_matches_about_something_else():
+    cat = [_entry(1, "KDDCup09_appetency"), _entry(2, "KDDCup99")]
+
+    async def get(url, max_bytes=None):
+        if "data/list" in url:
+            return json.dumps({"data": {"dataset": cat}}).encode()
+        if "data/features" in url:
+            return json.dumps({"data_features": {"feature": [{"name": "x"}]}}).encode()
+        if "data/v1/download" in url:
+            return b"@attribute x numeric\n@attribute label {normal,attack}\n@data\n1,normal\n"
+        if "api/datasets?search=" in url:
+            return json.dumps([{"id": "someone/credit-card-clients"}]).encode()
+        raise AssertionError(url)
+
+    found = asyncio.run(DatasetFinder(get=get)({}, "network intrusion detection", names=["KDD-CUP"]))
+    assert [c.name.split(" ")[0] for c in found] == ["KDDCup99"]
+    assert asyncio.run(DatasetFinder(get=get)({}, "credit card fraud", names=["credit card"])) == []
+
+
+def test_arff_columns():
+    from kiwis.execution.dataset_discovery import arff_columns
+    head = (b"% comment\n@RELATION adult\n@attribute 'age' {0,1}\n@ATTRIBUTE \"native country\" string\n"
+            b"@attribute class {<=50K,>50K}\n")
+    assert arff_columns(head + b"@data\n0,'United-States',>50K\n") == ["age", "native country", "class"]
+    assert arff_columns(head) == []  # header cut before @data: unverified
+    assert arff_columns(head + b"@DATA\n{0 1, 2 >50K}\n") == []  # sparse rows: read_openml cannot read them
+
+
+def test_openml_loader_reads_arff(tmp_path, monkeypatch):
+    """The helper the scripts copy, run on a cached ARFF file with quoted names and values, '?' and a comment."""
+    import pytest
+    pytest.importorskip("pandas")  # the sandbox has it; the development environment may not
+    from kiwis.execution.dataset_discovery import OPENML_LOADER
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "openml_7.arff").write_text(
+        "@relation t\n@attribute 'age' numeric\n@attribute \"work class\" {Private,'Self-emp'}\n"
+        "@attribute class {a,b}\n@data\n% a comment\n39, Private,a\n?,'Self-emp',b\n")
+    ns = {}
+    exec(OPENML_LOADER, ns)
+    df = ns["read_openml"](7)
+    assert list(df.columns) == ["age", "work class", "class"] and df.shape == (2, 3)
+    assert df["work class"].tolist() == ["Private", "Self-emp"] and df["age"].isna().tolist() == [False, True]
