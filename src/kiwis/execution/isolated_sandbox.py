@@ -25,9 +25,21 @@ class IsolatedSandbox(CodeSandbox):
     """
 
     def __init__(self, base_dir: Optional[str] = None, timeout: int = 600, network: bool = False):
-        self._base_dir = base_dir or tempfile.mkdtemp(prefix="kiwis_isolated_")
+        # absolute: the script runs with cwd = the work dir, so a relative path to it would be resolved twice
+        self._base_dir = os.path.abspath(base_dir or tempfile.mkdtemp(prefix="kiwis_isolated_"))
         self._timeout = timeout
         self.network_enabled = network
+
+    kind = "isolated"
+
+    @property
+    def work_dir(self) -> str:
+        return os.path.join(self._base_dir, "work")
+
+    async def environment(self) -> dict:
+        """The scripts run with Kiwis' own interpreter, so its packages are the experiment's environment."""
+        from .reproducibility import local_environment
+        return local_environment()
 
     async def initialize(self) -> None:
         os.makedirs(self._base_dir, exist_ok=True)

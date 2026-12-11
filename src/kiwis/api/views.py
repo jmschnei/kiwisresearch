@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import time
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from .catalog import PHASE_TABLE, ROLE_TO_UI_AGENT, UI_AGENTS
 from ..orchestrator.review_loop import category_scores, round_summary, verdict_of
@@ -95,14 +95,22 @@ def cost_view(manager: JobManager, pipeline_id: str | None) -> dict:
     }
 
 
-def cost_history(job: Job) -> list[dict]:
-    days: dict[str, dict] = {}
-    for r in job.tracker.records:
-        day = datetime.fromtimestamp(r.timestamp, timezone.utc).date().isoformat()
-        d = days.setdefault(day, {"date": day, "tokens": 0, "cost": 0.0})
-        d["tokens"] += r.total_tokens
-        d["cost"] += r.cost_usd
-    return [{"date": d["date"], "tokens": d["tokens"], "costUsd": f"{d['cost']:.4f}"} for _, d in sorted(days.items())]
+def cost_history(jobs: list[Job], days: int | None = None) -> list[dict]:
+    """Tokens and estimated cost per UTC day over the given jobs (oldest first); ``days`` keeps only the last N days.
+    ``pipelines`` counts the jobs that spent something that day."""
+    by_day: dict[str, dict] = {}
+    for job in jobs:
+        for r in job.tracker.records:
+            day = datetime.fromtimestamp(r.timestamp, timezone.utc).date().isoformat()
+            d = by_day.setdefault(day, {"tokens": 0, "cost": 0.0, "jobs": set()})
+            d["tokens"] += r.total_tokens
+            d["cost"] += r.cost_usd
+            d["jobs"].add(job.id)
+    if days:
+        cutoff = (datetime.now(timezone.utc).date() - timedelta(days=days - 1)).isoformat()
+        by_day = {k: v for k, v in by_day.items() if k >= cutoff}
+    return [{"date": day, "tokens": d["tokens"], "costUsd": f"{d['cost']:.4f}", "pipelines": len(d["jobs"])}
+            for day, d in sorted(by_day.items())]
 
 
 def cost_breakdown(job: Job) -> dict:
@@ -192,3 +200,163 @@ def config_view(settings) -> dict:
             },
         },
     }
+
+
+def _num(v):
+    """A JSON-safe float (inf/nan -> None)."""
+    import math
+    return v if isinstance(v, (int, float)) and math.isfinite(v) else None
+
+
+def experiment_view(job: Job) -> dict:
+    """The experiment in readable form, computed from the saved state with the same code the pipeline uses:
+    hypothesis verdict, metric table (mean ± std per seed, roles, best), data used, quality warnings, every script run
+    and the automatic corrections applied to the analysis and the paper."""
+    from ..agents.data_analyst_agent import (has_results, hypothesis_outcome, identical_variants, metric_roles,
+                                             proposed_copies)
+    from ..agents.engineer_agent import implausible_metrics
+    from ..agents.statistics import is_run_setting, seeds_vary
+    from ..papers.dataset_check import dataset_mismatch, used_candidate, used_dataset
+
+    state = job.state
+    results = state.execution_results or {}
+    hypothesis = state.hypothesis or ""
+    metrics = {k: v for k, v in (results.get("metrics") or {}).items()
+               if _num(v) is not None and not is_run_setting(k)}
+    stats = results.get("metric_stats") or {}
+    runs = results.get("per_seed") or []
+    ran = has_results(results)
+    sources = results.get("data_sources") or []
+
+    # ---- verdict
+    verdict = None
+    if results.get("status"):
+        if not ran:
+            errors = [l.strip() for l in (results.get("stderr") or "").splitlines() if l.strip()]
+            verdict = {"verdict": "untested", "detail": results.get("error") or (errors[-1][:300] if errors else ""),
+                       "significanceTested": False, "comparisons": []}
+        else:
+            outcome = hypothesis_outcome(metrics, hypothesis, runs)
+            verdict = ({"verdict": outcome["verdict"], "detail": outcome["detail"],
+                        "significanceTested": outcome["significance_tested"],
+                        "comparisons": [{**c, "proposedValue": _num(c["proposedValue"]),
+                                         "baselineValue": _num(c["baselineValue"]), "p": _num(c["p"])}
+                                        for c in outcome["comparisons"]]}
+                       if outcome else {"verdict": "undetermined", "detail": "", "significanceTested": False,
+                                        "comparisons": []})
+
+    # ---- metric table
+    roles = metric_roles(metrics, hypothesis)
+    rows = []
+    for name, value in metrics.items():
+        s = stats.get(name) or {}
+        info = roles.get(name) or {"kind": None, "lowerIsBetter": None, "role": "other", "best": False}
+        rows.append({"name": name, "mean": _num(s.get("mean", value)), "std": _num(s.get("std")) if s else None,
+                     "n": s.get("n", 1), **info})
+    rows.sort(key=lambda r: (r["kind"] or "~", {"proposed": 0, "baseline": 1, "ablation": 2}.get(r["role"], 3),
+                             r["name"]))
+
+    # ---- data
+    mismatch = dataset_mismatch(hypothesis, results)
+    data = {
+        "sources": sources,
+        "used": used_dataset(results),
+        "chosen": used_candidate(results),
+        "inferred": any("identified from the printed column names" in s for s in sources),
+        "synthetic": any("synthetic" in s.lower() for s in sources),
+        "candidates": results.get("dataset_candidates") or [],
+        "searchNames": results.get("dataset_search_names") or [],
+        "network": results.get("network"),
+        "mismatch": {"named": mismatch[0], "used": mismatch[1]} if mismatch else None,
+    }
+
+    # ---- quality warnings (codes; the dashboard words them)
+    warnings: list[dict] = []
+    if results.get("status") == "failed":
+        warnings.append({"code": "failed"})  # the error itself is shown with the verdict
+    if ran:
+        if data["synthetic"]:
+            warnings.append({"code": "synthetic"})
+        elif not sources:
+            warnings.append({"code": "no_source"})
+        n_seeds = max((s.get("n", 1) for s in stats.values()), default=1)
+        if n_seeds < 2:
+            warnings.append({"code": "single_run"})
+        elif not seeds_vary(runs):
+            warnings.append({"code": "identical_seeds", "detail": str(n_seeds)})
+        if kinds := identical_variants(metrics):
+            warnings.append({"code": "identical_methods", "detail": ", ".join(kinds)})
+        elif copies := proposed_copies(metrics):
+            warnings.append({"code": "proposed_copies", "detail": ", ".join(copies)})
+        for issue in implausible_metrics(metrics):
+            warnings.append({"code": "implausible", "detail": issue})
+    if results.get("kept_earlier_run"):
+        warnings.append({"code": "kept_earlier_run"})
+
+    # ---- automatic corrections
+    content = (state.paper_draft or {}).get("content") or {}
+    report = (state.paper_draft or {}).get("citation_report") or content.get("citation_report") or {}
+    corrections = {
+        "conclusions": [{"before": c.get("original", ""), "after": c.get("corrected", "")}
+                        for c in (state.analysis or {}).get("corrected_conclusions") or [] if isinstance(c, dict)],
+        "hypothesisClaims": [{"section": c.get("section", ""), "before": c.get("original", ""),
+                              "after": c.get("replacement", "")}
+                             for c in content.get("hypothesis_fixes") or [] if isinstance(c, dict)],
+        "datasetNames": [{"section": c.get("section", ""), "before": c.get("replaced", ""), "after": c.get("with", ""),
+                          "count": c.get("count", 1)}
+                         for c in content.get("dataset_fixes") or [] if isinstance(c, dict)],
+        "citations": [{"section": c.get("section", ""), "before": c.get("original") or "",
+                       "after": c.get("rewritten") or c.get("cleaned", ""), "removed": c.get("removed", [])}
+                      for c in report.get("repairs") or [] if isinstance(c, dict)],
+    }
+
+    analysis = state.analysis or {}
+    attempts = results.get("attempts") or []
+    if not attempts and state.artifacts.get("experiment_code"):  # runs saved before attempts were recorded
+        attempts = [{"attempt": 1, "code": state.artifacts["experiment_code"], "status": results.get("status", ""),
+                     "stdout": (results.get("stdout") or "")[-2000:], "stderr": (results.get("stderr") or "")[-2000:],
+                     "used": True}]
+    return {
+        "hypothesis": hypothesis,
+        "status": results.get("status"),
+        "debugIterations": results.get("debug_iterations", 0),
+        "verdict": verdict,
+        "metrics": rows,
+        "perSeed": [{k: _num(v) for k, v in r.items()} for r in runs],
+        "data": data,
+        "warnings": warnings,
+        "analysis": {k: analysis.get(k) or [] for k in ("conclusions", "limitations", "recommendations")},
+        "attempts": attempts,
+        "corrections": corrections,
+    }
+
+
+def _json_safe(value):
+    """``value`` with every non-finite float replaced by None (JSON has no NaN / Infinity)."""
+    if isinstance(value, dict):
+        return {k: _json_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(v) for v in value]
+    return _num(value) if isinstance(value, float) else value
+
+
+def reproducibility_view(job: Job, settings, running: bool) -> dict:
+    """The run's manifest (the saved ``manifest.json``, else built now) and its re-runs, newest first."""
+    import json
+    from ..execution.reproducibility import build_manifest, experiment_code, list_reproductions
+
+    path = job.output_dir / "manifest.json"
+    manifest = None
+    if path.exists():
+        try:
+            manifest = json.loads(path.read_text())
+        except (OSError, json.JSONDecodeError):
+            manifest = None
+    if manifest is None and (job.state.execution_results or {}).get("status"):
+        manifest = build_manifest(job.state, settings)
+    return _json_safe({
+        "manifest": manifest,
+        "canReproduce": bool(experiment_code(job.state)) and job.status in ("completed", "failed") and not running,
+        "running": running,
+        "reproductions": list_reproductions(job.output_dir),
+    })

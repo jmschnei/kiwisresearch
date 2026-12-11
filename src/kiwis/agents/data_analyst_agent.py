@@ -117,14 +117,11 @@ def hypothesis_outcome(metrics: dict, hypothesis: str = "", runs: list | None = 
     matches. None when it cannot be told which value is the proposed method's."""
     import math
     from .statistics import ALPHA, MIN_SEEDS, constant, paired_test, paired_values
-    per_kind, tested = [], False
+    per_kind, tested, comparisons = [], False, []
     for (kind, lower), values in _metric_groups(metrics).items():
-        tokens = {n: set(re.split(r"[^a-z0-9]+", n.lower())) for n in values}
-        if not any(tokens[n] & _PROPOSED for n in values):
-            for n in _proposed_by_hypothesis(list(values), kind, hypothesis):
-                tokens[n] = tokens[n] | {"proposed"}
-        proposed = {n: v for n, v in values.items() if tokens[n] & _PROPOSED}
-        baselines = {n: v for n, v in values.items() if not tokens[n] & (_PROPOSED | _NOT_A_BASELINE)}
+        roles = _group_roles(values, kind, hypothesis)
+        proposed = {n: v for n, v in values.items() if roles[n] == "proposed"}
+        baselines = {n: v for n, v in values.items() if roles[n] == "baseline"}
         if not proposed or not baselines:
             continue
         pick = min if lower else max
@@ -142,6 +139,7 @@ def hypothesis_outcome(metrics: dict, hypothesis: str = "", runs: list | None = 
             # the seed changed nothing: one run repeated, no variance to test against
             detail += f"; the {len(a_vals)} seeds gave identical results, so no significance test was possible"
             test = None
+        wins = None
         if test is not None:
             tested = True
             wins = sum(1 for x, y in zip(a_vals, b_vals) if (x < y if lower else x > y))
@@ -150,6 +148,10 @@ def hypothesis_outcome(metrics: dict, hypothesis: str = "", runs: list | None = 
             if outcome != "tie" and test["p"] >= ALPHA:
                 outcome += "_ns"
         per_kind.append((outcome, detail))
+        comparisons.append({"kind": kind.upper(), "lowerIsBetter": lower, "proposed": p_name, "proposedValue": p,
+                            "baseline": b_name, "baselineValue": b, "outcome": outcome,
+                            "p": test["p"] if test else None, "n": test["n"] if test else len(a_vals) or 1,
+                            "wins": wins})
     if not per_kind:
         return None
     outcomes = {o for o, _ in per_kind}
@@ -163,7 +165,33 @@ def hypothesis_outcome(metrics: dict, hypothesis: str = "", runs: list | None = 
         verdict = "not_supported"
     else:
         verdict = "mixed"
-    return {"verdict": verdict, "detail": "; ".join(d for _, d in per_kind), "significance_tested": tested}
+    return {"verdict": verdict, "detail": "; ".join(d for _, d in per_kind), "significance_tested": tested,
+            "comparisons": comparisons}
+
+
+def _group_roles(values: dict, kind: str, hypothesis: str) -> dict[str, str]:
+    """Role of each metric of one kind: "proposed", "baseline" or "ablation" (ablations/variants are not baselines).
+    Without a ``proposed`` name, the method named in the hypothesis is the proposed one (see _proposed_by_hypothesis)."""
+    tokens = {n: set(re.split(r"[^a-z0-9]+", n.lower())) for n in values}
+    if not any(tokens[n] & _PROPOSED for n in values):
+        for n in _proposed_by_hypothesis(list(values), kind, hypothesis):
+            tokens[n] = tokens[n] | {"proposed"}
+    return {n: "proposed" if tokens[n] & _PROPOSED else "ablation" if tokens[n] & _NOT_A_BASELINE else "baseline"
+            for n in values}
+
+
+def metric_roles(metrics: dict, hypothesis: str = "") -> dict[str, dict]:
+    """Per metric name: {"kind", "lowerIsBetter", "role", "best"}; "best" marks the best value of its kind (ties all
+    marked) when the kind compares two or more methods. Metrics of no known kind are left out."""
+    import math
+    out: dict[str, dict] = {}
+    for (kind, lower), values in _metric_groups(metrics).items():
+        roles = _group_roles(values, kind, hypothesis)
+        best = (min if lower else max)(values.values())
+        for name, value in values.items():
+            out[name] = {"kind": kind.upper(), "lowerIsBetter": lower, "role": roles[name],
+                         "best": len(values) > 1 and math.isclose(value, best, rel_tol=1e-9, abs_tol=1e-12)}
+    return out
 
 
 def hypothesis_verdict_note(metrics: dict, hypothesis: str = "", runs: list | None = None) -> str:

@@ -305,7 +305,8 @@ def test_check_citations_records_sentences_that_lost_a_citation():
     refs = build_references([SMITH])
     paper = {"abstract": "Fine.", "sections": {"introduction": r"Good \cite{smith2020graph}. And the unverifiable \cite{ghost1}. End."}}
     fixed, report = check_citations(paper, refs)
-    assert report["repairs"] == [{"section": "introduction", "cleaned": "And the unverifiable.", "removed": ["ghost1"]}]
+    assert report["repairs"] == [{"section": "introduction", "original": r"And the unverifiable \cite{ghost1}.",
+                                  "cleaned": "And the unverifiable.", "removed": ["ghost1"]}]
 
     assert apply_repairs(fixed, {0: "We make no claim here."}, report["repairs"], refs) == 1
     assert fixed["sections"]["introduction"] == r"Good \cite{smith2020graph}. We make no claim here. End."

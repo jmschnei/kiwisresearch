@@ -90,6 +90,7 @@ class Job:
     revising: bool = False
     review_round: int = 0
     review_max: int = 0
+    reproduce_task: Optional[asyncio.Task] = None  # a running re-run of the experiment
 
     @property
     def state(self) -> PipelineState:
@@ -323,9 +324,10 @@ class JobManager:
 
     async def delete(self, job_id: str) -> None:
         job = self.get(job_id)
-        if job.task and not job.task.done():
-            job.task.cancel()
-            await asyncio.gather(job.task, return_exceptions=True)
+        for task in (job.task, job.reproduce_task):
+            if task and not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
         del self.jobs[job_id]
         base = self._base_dir.resolve()
         if job.output_dir.resolve().parent == base:  # only ever remove a direct child of the jobs dir
@@ -507,8 +509,43 @@ class JobManager:
             if papers := state.artifacts.get("literature_papers"):
                 (d / "literature.json").write_text(papers)
             (d / "state.json").write_text(json.dumps(state.to_dict(), indent=2, default=str))
+            from ..execution.reproducibility import write_manifest
+            write_manifest(state, self._settings_for(job.request), d)  # overwrites experiment.py with the used script
         except Exception:
             logger.exception("Failed to save artifacts for %s", job.id)
+
+    # ------------------------------------------------------------------ reproducibility
+    def reproduce(self, job_id: str) -> None:
+        """Re-run the job's experiment in the background (``reproduction_update`` events: running, then done)."""
+        from ..execution.reproducibility import experiment_code, new_reproduction_dir, reproduce
+
+        job = self.get(job_id)
+        if job.status == "active" or (job.task and not job.task.done()):
+            raise ValueError("The research is still running; wait for it to finish")
+        if job.reproduce_task and not job.reproduce_task.done():
+            raise ValueError("A reproduction of this experiment is already running")
+        if not experiment_code(job.state):
+            raise ValueError("This research has no experiment script to reproduce")
+        out_dir = new_reproduction_dir(job.output_dir)
+
+        async def run():
+            self.bus.publish("reproduction_update", {"pipelineId": job.id, "status": "running"})
+            try:
+                report = await reproduce(job.state, self._settings_for(job.request), out_dir)
+                self._log(job, "Sistema", "pipeline", f"Experimento re-ejecutado: {report['overall']}",
+                          "success" if report["overall"] in ("identical", "consistent") else "warning")
+            except Exception as e:  # noqa: BLE001
+                logger.exception("Reproduction of %s failed", job.id)
+                self._log(job, "Sistema", "pipeline", f"La re-ejecución del experimento falló: {e}", "error")
+            finally:
+                if job.id in self.jobs:  # not deleted meanwhile
+                    await asyncio.to_thread(self._persist, job)  # keep the log line
+                self.bus.publish("reproduction_update", {"pipelineId": job.id, "status": "done"})
+
+        job.reproduce_task = asyncio.create_task(run())
+
+    def reproducing(self, job: Job) -> bool:
+        return bool(job.reproduce_task and not job.reproduce_task.done())
 
     def list_artifacts(self, job: Job) -> list[dict]:
         if not job.output_dir.exists():

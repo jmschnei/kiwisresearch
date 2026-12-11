@@ -7,7 +7,11 @@
 import type {
   ApiResponse,
   BackendConfig,
+  CostHistoryPoint,
   CostSnapshot,
+  ExperimentReport,
+  ReproducibilityReport,
+  TopicSuggestion,
   CreateResearchRequest,
   PaperResult,
   PipelineJob,
@@ -96,11 +100,17 @@ export const costApi = {
     request<CostSnapshot>(`/costs${pipelineId ? `?pipeline_id=${pipelineId}` : ''}`),
   breakdown: (pipelineId: string) =>
     request<Record<string, { tokens: number; costUsd: string }>>(`/costs/breakdown/${pipelineId}`),
+  /** Cost per day, of one pipeline or (without id) of all of them. */
+  history: (days = 30, pipelineId?: string) =>
+    request<CostHistoryPoint[]>(`/costs/history?days=${days}${pipelineId ? `&pipeline_id=${pipelineId}` : ''}`),
 };
 
 export const resultsApi = {
   paper: (id: string) => request<PaperResult>(`/results/${id}/paper`),
   review: (id: string) => request<ReviewScores>(`/results/${id}/review`),
+  experiment: (id: string) => request<ExperimentReport>(`/results/${id}/experiment`),
+  reproducibility: (id: string) => request<ReproducibilityReport>(`/results/${id}/reproducibility`),
+  reproduce: (id: string) => request<{ pipelineId: string; status: string }>(`/results/${id}/reproduce`, json('POST')),
   artifacts: (id: string) => request<Artifact[]>(`/results/${id}/artifacts`),
   artifactUrl: (id: string, artifactId: string) =>
     `${API_BASE}/results/${id}/artifacts/${encodeURIComponent(artifactId)}/download`,
@@ -123,6 +133,9 @@ export interface PaperHit {
 export const searchApi = {
   papers: (query: string, n = 20) =>
     request<PaperHit[]>(`/search/papers?q=${encodeURIComponent(query)}&n=${n}`, {}, 60_000),
+  /** Recent arXiv papers on a topic, used to autocomplete searches. */
+  suggest: (topic: string) =>
+    request<TopicSuggestion[]>(`/search/suggest?topic=${encodeURIComponent(topic)}`, {}, 20_000),
 };
 
 export interface StorageInfo {

@@ -232,7 +232,8 @@ def check_citations(paper: dict, references: list[dict]) -> tuple[dict, dict]:
                 unknown.update(found)
                 parts[i] = fixed
                 if where:
-                    repairs.append({"section": where, "cleaned": fixed.strip(), "removed": sorted(found)})
+                    repairs.append({"section": where, "original": sentence.strip(), "cleaned": fixed.strip(),
+                                    "removed": sorted(found)})
         text = "".join(parts)
         for k in extract_citations(text):
             if k not in cited:
