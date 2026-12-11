@@ -222,9 +222,11 @@ split, print the metrics, the SEED_RESULTS lines and the RESULTS_JSON line (no f
         return format_candidates(candidates)
 
     SUGGEST_PROMPT = ("You name public benchmark datasets. Give the short, exact names under which well-known public "
-                      "datasets suitable for the experiment are published (as on OpenML, Hugging Face, MoleculeNet, UCI, "
-                      "Kaggle), most suitable first, e.g. \"ESOL\", \"FreeSolv\", \"adult\", \"credit-g\". Names only: no "
-                      "URLs, no descriptions. Reply with ONLY {\"datasets\": [\"name\", ...]} (at most 5).")
+                      "datasets of EXACTLY the research topic's task are published (as on OpenML, Hugging Face, "
+                      "MoleculeNet, UCI, Kaggle), most suitable first, e.g. \"ESOL\", \"FreeSolv\" for solubility. The "
+                      "data must carry the labels of that task (fraud / not fraud for fraud detection, not credit risk "
+                      "or loan default). Names only: no URLs, no descriptions. Reply with ONLY "
+                      "{\"datasets\": [\"name\", ...]} (at most 5).")
 
     async def _suggest_dataset_names(self, context: AgentContext, plan: dict) -> list[str]:
         """Names of well-known public datasets for the hypothesis. Models know benchmark names well even when they

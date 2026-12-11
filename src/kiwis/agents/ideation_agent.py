@@ -31,6 +31,9 @@ Every hypothesis must be ONE comparison that a single experiment can confirm or 
   Bad (not testable as a comparison): "Models with different embeddings exhibit varying performance", "We explore
   whether attention helps", "Attention can be useful".
 Write hypotheses about the research domain below, with methods, baselines and datasets from that domain.
+The dataset must be a well-known public dataset of EXACTLY the task in the research domain, with its labels or
+targets: for fraud detection a dataset labelled fraud / not fraud, not a dataset of a neighbouring task (credit
+risk, loan default); for network intrusion detection labelled network traffic, not generic anomaly data.
 The baseline must be a concrete, standard method, and the metric a standard one that fits the task: accuracy, F1
 or ROC-AUC when the model predicts a class or label (classification, detection, recognition, sentiment, fraud...);
 MAE or RMSE only when it predicts a number (regression, forecasting).
@@ -69,10 +72,12 @@ Respond in structured JSON format:
 }
 ```"""
 
-    def __init__(self, llm_provider=None, model_config=None):
+    def __init__(self, llm_provider=None, model_config=None, dataset_finder=None):
         super().__init__("ideation-agent")
         self._llm = llm_provider
         self._model_config = model_config
+        # async (plan, topic, hypothesis) -> [DatasetCandidate]; only with internet access (see the engineer)
+        self._dataset_finder = dataset_finder
 
     async def execute(self, context: AgentContext) -> AgentOutput:
         self.state = AgentState.RUNNING
@@ -87,6 +92,10 @@ Current Literature Summary:
 {lit_summary}
 
 Identify research gaps and propose hypotheses. Generate 3-5 novel hypotheses."""
+        known = await self._known_datasets(context)
+        if known:
+            prompt += ("\n\nPublic datasets found for this domain (they exist and load). Prefer one of them as the dataset "
+                       "if it is about exactly this task; ignore those that are not:\n" + known)
 
         if self._llm:
             from ..models.base import ChatMessage, ModelConfig
@@ -138,6 +147,20 @@ Identify research gaps and propose hypotheses. Generate 3-5 novel hypotheses."""
             metadata={"model": getattr(self._model_config, 'model_name', 'unknown') if self._model_config else 'n/a'},
         )
         return self.output
+
+    async def _known_datasets(self, context: AgentContext) -> str:
+        """Verified public datasets found from the topic alone, one line each; "" without internet access, without a
+        finder or when nothing is found. Without them the model names a dataset from memory, and named German Credit
+        (credit risk) for a credit-card fraud topic although OpenML has the fraud data."""
+        if not self._dataset_finder:
+            return ""
+        try:
+            candidates = await self._dataset_finder({}, context.research_topic or "", "")
+        except Exception:  # noqa: BLE001 - optional: ideation works without it
+            return ""
+        context.execution_results["ideation_dataset_candidates"] = [c.name for c in candidates]
+        return "\n".join(f"- {c.name}" + (f": target column {c.target}" if c.target else "")
+                         + (f", {c.rows} rows" if c.rows else "") for c in candidates)
 
     REFORMULATE_PROMPT = """Rewrite this research hypothesis as ONE comparison that a single experiment can confirm or
 refute: "<proposed method> achieves better <metric> than <baseline> on <dataset or task>". Keep its idea; pick a

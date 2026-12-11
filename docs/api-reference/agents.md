@@ -84,6 +84,11 @@ can confirm or refute**: *"&lt;proposed method&gt; achieves better &lt;metric&gt
   hypothesis name a classification (classification, detection, fraud, sentiment, digit...) and neither names a
   regression or forecast, `fit_metric` replaces "lower/better MAE, RMSE or MSE" in the hypothesis with
   "higher accuracy".
+- The dataset must be a public dataset of exactly the topic's task, with its labels (fraud labels for fraud
+  detection, not credit risk). With internet access and dataset discovery on, the prompt also lists the verified
+  datasets found from the topic alone (the engineer's `find_datasets`; names in
+  `execution_results["ideation_dataset_candidates"]`), to prefer if they fit: otherwise the model names a dataset from
+  memory (German Credit for a credit-card fraud topic).
 - `data`: `hypotheses`, `rationale`, `selected_hypothesis`, `hypothesis_form` (how the final text was obtained).
 
 Skipped when the run is started with a hypothesis.

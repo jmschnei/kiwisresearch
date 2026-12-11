@@ -205,8 +205,10 @@ def test_factory_wires_discovery_only_with_network(tmp_path):
     assert AgentFactory(s).create("engineer")._dataset_finder is None  # network isolated by default
     s.sandbox.network_isolated = False
     assert AgentFactory(s).create("engineer")._dataset_finder is not None
+    assert AgentFactory(s).create("ideation")._dataset_finder is not None  # ideation is shown datasets that exist
     s.sandbox.dataset_discovery = False
     assert AgentFactory(s).create("engineer")._dataset_finder is None
+    assert AgentFactory(s).create("ideation")._dataset_finder is None
 
 
 def test_reviewer_format_example_is_json_and_verdict_is_required():

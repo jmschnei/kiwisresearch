@@ -97,10 +97,11 @@ class AgentFactory:
             kwargs["vector_store"] = self.vector_store()
         if role == AgentRole.WRITER and self._output_dir is not None:
             kwargs["output_dir"] = self._output_dir
+        sandbox_cfg = self._settings.sandbox
+        if role in (AgentRole.ENGINEER, AgentRole.IDEATION) and not sandbox_cfg.network_isolated \
+                and sandbox_cfg.dataset_discovery:
+            from ..execution.dataset_discovery import find_datasets
+            kwargs["dataset_finder"] = find_datasets
         if role == AgentRole.ENGINEER:
             kwargs["sandbox"] = self._sandbox
-            sandbox_cfg = self._settings.sandbox
-            if not sandbox_cfg.network_isolated and sandbox_cfg.dataset_discovery:
-                from ..execution.dataset_discovery import find_datasets
-                kwargs["dataset_finder"] = find_datasets
         return self._agent_classes()[role](**kwargs)
