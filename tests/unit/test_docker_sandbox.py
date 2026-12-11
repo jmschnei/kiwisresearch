@@ -57,9 +57,14 @@ def test_no_network_by_default(tmp_path):
 
 
 def test_timeout_kills_the_container(tmp_path):
-    r = run(sandbox(tmp_path, timeout=3).execute_python("import time\nprint('loading data...')\ntime.sleep(60)\n"))
+    sb = sandbox(tmp_path, timeout=3)
+    code = ("import os, time\nos.makedirs('data', exist_ok=True)\nopen('data/x.csv.part', 'w').write('half')\n"
+            "print('loading data...', flush=True)\ntime.sleep(60)\n")
+    r = run(sb.execute_python(code))
     assert r.status == ExecutionStatus.TIMEOUT and r.execution_time_seconds < 30
     assert "loading data..." in r.stdout and "timed out after 3s" in r.stderr  # the output before the kill is kept
+    # so are the files: the next attempt resumes the partial download
+    assert open(os.path.join(sb.work_dir, "data", "x.csv.part")).read() == "half"
     assert containers_left() == []
 
 

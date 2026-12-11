@@ -147,6 +147,12 @@ WORKDIR /workspace
                     _, out, err = await self._docker("logs", name, timeout=30)
                 except Exception:  # noqa: BLE001
                     out, err = b"", b""
+                # ... and the files it wrote: a partial download (data/*.part) resumes in the next attempt instead of
+                # starting from zero (a 144 MB file restarted on each of four attempts and never arrived)
+                try:
+                    await self._docker("cp", f"{name}:/workspace/.", workdir, timeout=120)
+                except Exception:  # noqa: BLE001
+                    pass
                 stderr = (err.decode(errors="replace") + f"\nExecution timed out after {timeout}s").lstrip("\n")
                 return ExecutionResult(ExecutionStatus.TIMEOUT, stdout=out.decode(errors="replace"), stderr=stderr,
                                        execution_time_seconds=elapsed())

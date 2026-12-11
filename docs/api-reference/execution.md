@@ -7,7 +7,7 @@ Package `kiwis.execution`: where the generated experiment code runs, and how rea
 ## Interface — `execution/sandbox.py`
 
 ### `ExecutionStatus(str, Enum)`
-`SUCCESS`, `FAILED`, `TIMEOUT`, `ERROR`. A `TIMEOUT` result keeps what the script printed before it was stopped.
+`SUCCESS`, `FAILED`, `TIMEOUT`, `ERROR`. A `TIMEOUT` result keeps what the script printed before it was stopped, and the files it wrote stay in the working directory (a partial download resumes in the next attempt).
 
 ### `ExecutionResult` (dataclass)
 
