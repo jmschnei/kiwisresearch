@@ -68,6 +68,15 @@ def test_timeout_kills_the_container(tmp_path):
     assert containers_left() == []
 
 
+def test_files_deleted_by_the_script_are_gone_afterwards(tmp_path):
+    """A finished download renames data/x.part to data/x: the .part must not come back from the host copy."""
+    sb = sandbox(tmp_path)
+    run(sb.execute_python("import os\nos.makedirs('data', exist_ok=True)\nopen('data/x.part', 'w').write('all')\n"))
+    r = run(sb.execute_python("import os\nos.replace('data/x.part', 'data/x')\nprint(sorted(os.listdir('data')))\n"))
+    assert r.status == ExecutionStatus.SUCCESS and "['x']" in r.stdout
+    assert sorted(os.listdir(os.path.join(sb.work_dir, "data"))) == ["x"]
+
+
 def test_memory_limit_is_enforced(tmp_path):
     r = run(sandbox(tmp_path, memory_mb=64).execute_python("x = bytearray(512 * 1024 * 1024)\nprint(len(x))\n"))
     assert r.status == ExecutionStatus.FAILED and "memory limit" in r.stderr

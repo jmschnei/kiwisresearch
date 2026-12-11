@@ -60,6 +60,8 @@ DockerSandbox(base_dir=None, timeout=600, memory_mb=4096, network=False,
 - Talks to Docker through the `docker` CLI (no Python SDK) and **never bind-mounts host paths**: the work directory
   is copied in and out with `docker create` / `docker cp` / `docker start -a`. This works the same with Docker
   Desktop, Colima, remote daemons and when the API itself runs in a container.
+- After the run, also after a timeout, the container's `/workspace` replaces the work directory (copied into a fresh
+  directory first, so files the script deleted, such as the `.part` of a finished download, do not come back).
 - Each run gets a throw-away container: network `none` (or `bridge` when `network=True`), memory limit
   (`--memory` = `--memory-swap`), 1 CPU, `--pids-limit 512`, all capabilities dropped, `no-new-privileges`. It is
   removed afterwards, also on timeout or error.
