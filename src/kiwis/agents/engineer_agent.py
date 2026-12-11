@@ -65,7 +65,7 @@ nothing else."""
     ONLINE = """- Internet access is available: use REAL public data. If the request lists VERIFIED DATASETS, use one of them with
   its exact loading code and column names. Otherwise get the dataset named in the plan (or the closest public
   equivalent), preferring sources you can address by name over guessed URLs:
-  * OpenML: copy this helper into the script and call read_openml(<file id>) (do NOT use
+  * OpenML: copy this helper into the script and call read_openml(<dataset id>) (the id in www.openml.org/d/<id>, e.g. 554 = mnist_784) (do NOT use
     sklearn.datasets.fetch_openml: its ARFF parser fails in this sandbox; the old data/get_csv URL no longer exists):
 {openml_loader}
   * direct files from stable hosts, read with pandas.read_csv(url): MoleculeNet/DeepChem CSVs under

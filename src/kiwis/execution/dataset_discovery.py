@@ -29,16 +29,29 @@ OPENML_ARFF = "https://www.openml.org/data/v1/download/{file_id}"
 # OpenML's CSV export (data/get_csv/<file id>) answers 404 since late 2026, the Parquet copy needs pyarrow (not in the
 # sandbox) and sklearn's fetch_openml ARFF parser breaks with the sandbox's pandas: scripts read the ARFF file with
 # this helper, which the engineer prompt shows and every OpenML candidate's loading code calls.
-OPENML_LOADER = '''import io, os, re, urllib.request
+OPENML_LOADER = '''import http.client, io, json, os, re, urllib.request
 import pandas as pd
 
-def read_openml(file_id):
-    """An OpenML dataset (its ARFF file) as a DataFrame; cached under ./data/."""
-    path = f"data/openml_{file_id}.arff"
+def read_openml(data_id):
+    """OpenML dataset <data_id> (the id in https://www.openml.org/d/<data_id>) as a DataFrame; cached under ./data/."""
+    path = f"data/openml_{data_id}.arff"
     if not os.path.exists(path):
         os.makedirs("data", exist_ok=True)
-        with urllib.request.urlopen(f"https://www.openml.org/data/v1/download/{file_id}", timeout=60) as resp:
-            content = resp.read()
+        with urllib.request.urlopen(f"https://www.openml.org/api/v1/json/data/{data_id}", timeout=60) as resp:
+            arff_url = json.load(resp)["data_set_description"]["url"]
+        content = b""
+        for _ in range(3):  # a dropped connection resumes where it stopped
+            req = urllib.request.Request(arff_url, headers={"Range": f"bytes={len(content)}-"})
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                if resp.status != 206:
+                    content = b""
+                try:
+                    content += resp.read()
+                    break
+                except http.client.IncompleteRead as e:
+                    content += e.partial
+        else:
+            raise RuntimeError(f"OpenML dataset {data_id}: download interrupted 3 times")
         with open(path + ".part", "wb") as f:
             f.write(content)
         os.replace(path + ".part", path)  # no half-written file in the cache if the download fails
@@ -399,7 +412,7 @@ class DatasetFinder:
                 continue
             out.append(DatasetCandidate(
                 source="openml", name=f"{e.get('name')} (OpenML id {did}, version {e.get('version', 1)})",
-                load=f"df = read_openml({file_id})  # read_openml: the helper in the instructions (copy it into the script)",
+                load=f"df = read_openml({did})  # read_openml: the helper in the instructions (copy it into the script)",
                 columns=columns, rows=_quality(e, "NumberOfInstances"), target=target,
                 url=f"https://www.openml.org/d/{did}", matched=e.get("_matched", "")))
         return out

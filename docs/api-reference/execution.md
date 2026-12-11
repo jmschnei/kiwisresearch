@@ -91,7 +91,7 @@ names and a snippet that loads them into a DataFrame `df`:
 
 - **OpenML**: the list of active datasets (one request, cached per process) filtered by name, at most 200 000 rows;
   verified with the feature list and the header of the ARFF file (`https://www.openml.org/data/v1/download/<file id>`).
-  Scripts read that file with the `read_openml(file_id)` helper (`OPENML_LOADER`, shown in the engineer prompt): the
+  Scripts read that file with the `read_openml(data_id)` helper (it looks up the ARFF file of the dataset) (`OPENML_LOADER`, shown in the engineer prompt): the
   CSV export `data/get_csv` no longer exists, the Parquet copy needs pyarrow and `fetch_openml`'s ARFF parser fails
   with the sandbox's pandas. Sparse ARFF datasets are skipped.
 - **Hugging Face Hub**: dataset search restricted to CSV files (the sandbox has pandas but no pyarrow), at most

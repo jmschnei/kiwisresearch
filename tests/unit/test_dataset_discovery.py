@@ -109,13 +109,13 @@ def test_finder_returns_only_verified_candidates():
     found = asyncio.run(DatasetFinder(get=get)({"datasets": [{"name": "ESOL"}]}, "aqueous solubility"))
     assert [c.source for c in found] == ["openml", "huggingface"]
     openml, hf = found
-    assert openml.load.startswith("df = read_openml(200)")
+    assert openml.load.startswith("df = read_openml(2)")
     assert openml.columns == ["smiles", "logS", "row"] and openml.target == "logS" and "fetch_openml" not in openml.load
     assert hf.url.endswith("/lab/esol/resolve/main/train.csv") and hf.columns == ["smiles", "logS"]
     assert "license: mit" in hf.note and "test.csv" in hf.note and "big.csv" not in hf.note
     assert not any("gated" in u for u in urls)
     text = format_candidates(found)
-    assert "VERIFIED DATASETS" in text and "read_openml(200)" in text and 'pd.read_csv("https://' in text
+    assert "VERIFIED DATASETS" in text and "read_openml(2)" in text and 'pd.read_csv("https://' in text
 
     get, _ = _fake_web(fail_hf_file=True)
     found = asyncio.run(DatasetFinder(get=get)({"datasets": [{"name": "ESOL"}]}))
@@ -400,3 +400,47 @@ def test_hub_files_too_big_to_download_in_time_are_skipped():
     from kiwis.execution.dataset_discovery import _hf_files
     info = {"siblings": [{"rfilename": "creditcard.csv", "size": 150_828_752}, {"rfilename": "small.csv", "size": 5_000_000}]}
     assert _hf_files(info) == [("small.csv", 5_000_000)]
+
+
+def test_openml_loader_resumes_a_dropped_download(tmp_path, monkeypatch):
+    """read_openml looks the ARFF file up by dataset id and resumes with a Range request when the connection drops
+    (seen with the 128 MB MNIST file). pandas is replaced by a stub: only the download is tested here."""
+    import http.client
+    import io as _io
+    import types
+    import urllib.request
+    from kiwis.execution.dataset_discovery import OPENML_LOADER
+
+    arff = b"@relation t\n@attribute a numeric\n@data\n1\n2\n"
+    requests = []
+
+    class Resp:
+        def __init__(self, status, body, drop=False):
+            self.status, self._body, self._drop = status, body, drop
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+        def read(self):
+            if self._drop:
+                raise http.client.IncompleteRead(self._body, 10)
+            return self._body
+
+    def urlopen(req, timeout=None):
+        url = req if isinstance(req, str) else req.full_url
+        requests.append((url, None if isinstance(req, str) else req.headers.get("Range")))
+        if "api/v1/json/data/42" in url:
+            return Resp(200, _io.BytesIO(b'{"data_set_description": {"url": "https://x/f.arff"}}').read())
+        start = int(req.headers["Range"].split("=")[1].rstrip("-"))
+        return Resp(206, arff[start:start + 20], drop=start == 0) if start == 0 else Resp(206, arff[start:])
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    fake_pd = types.SimpleNamespace(read_csv=lambda buf, **kw: (buf.getvalue(), kw["names"]))
+    monkeypatch.setitem(sys.modules, "pandas", fake_pd)
+    monkeypatch.chdir(tmp_path)
+    ns = {}
+    exec(OPENML_LOADER, ns)
+    body, names = ns["read_openml"](42)
+    assert names == ["a"] and body.strip() == "1\n2"
+    assert [r for _, r in requests[1:]] == ["bytes=0-", "bytes=20-"]  # the second request resumes at byte 20
+    assert (tmp_path / "data" / "openml_42.arff").read_bytes() == arff
