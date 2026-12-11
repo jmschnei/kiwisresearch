@@ -65,15 +65,18 @@ nothing else."""
     ONLINE = """- Internet access is available: use REAL public data. If the request lists VERIFIED DATASETS, use one of them with
   its exact loading code and column names. Otherwise get the dataset named in the plan (or the closest public
   equivalent), preferring sources you can address by name over guessed URLs:
-  * OpenML: copy this helper into the script and call read_openml(<dataset id>) (the id in www.openml.org/d/<id>, e.g. 554 = mnist_784) (do NOT use
-    sklearn.datasets.fetch_openml: its ARFF parser fails in this sandbox; the old data/get_csv URL no longer exists):
-{openml_loader}
-  * direct files from stable hosts, read with pandas.read_csv(url): MoleculeNet/DeepChem CSVs under
+  * OpenML: call read_openml(<dataset id>) (the id in www.openml.org/d/<id>, e.g. 554 = mnist_784) from the helpers
+    below (do NOT use sklearn.datasets.fetch_openml: its ARFF parser fails in this sandbox; the old data/get_csv URL
+    no longer exists).
+  * direct files from stable hosts: MoleculeNet/DeepChem CSVs under
     https://deepchemdata.s3-us-west-1.amazonaws.com/datasets/ (e.g. delaney-processed.csv, SAMPL.csv, lipo.csv,
     BBBP.csv, tox21.csv.gz), UCI files under https://archive.ics.uci.edu/, raw GitHub files of well-known repos.
+  Downloads are slow here (about 0.3 MB/s): copy these helpers into the script and download every file with
+  fetch(url), e.g. pd.read_csv(fetch(url)). fetch keeps the file under ./data/ and resumes an interrupted download in
+  the next run, so a large file arrives over several attempts; pd.read_csv(url) starts again from zero every time.
+{data_loader}
   URLs in the plan may be wrong: do not trust them blindly. Never use APIs that need keys or logins.
-- Download with pandas.read_csv(url) or urllib.request (the `requests` package is NOT installed); save downloads
-  under ./data/ and reuse them if they are already there; use a timeout (60 s) for every request.
+- Download with fetch(url) (the `requests` package is NOT installed).
 - Right after loading, print the shape and `list(df.columns)`. Never guess column names: pick them from the printed
   columns (match by substring, e.g. the column whose name contains "measured" or "solubility"), or use the numeric
   columns directly.
@@ -105,8 +108,8 @@ nothing else."""
         return bool(getattr(self._sandbox, "network_enabled", False))
 
     def system_prompt(self) -> str:
-        from ..execution.dataset_discovery import OPENML_LOADER
-        online = self.ONLINE.replace("{openml_loader}", f"```python\n{OPENML_LOADER}\n```")
+        from ..execution.dataset_discovery import DATA_LOADER
+        online = self.ONLINE.replace("{data_loader}", f"```python\n{DATA_LOADER}\n```")
         return self.SYSTEM_PROMPT.replace("{environment}", online if self.network else self.OFFLINE)
 
     async def _ask(self, prompt: str) -> str:
@@ -562,11 +565,16 @@ def timeout_hint(stdout: str) -> str:
     loaded = any(_SHAPE.search(line) or "columns" in line.lower() for line in lines)
     last = f" The last line it printed: {lines[-1][:200]!r}." if lines else ""
     if not loaded:
+        downloading = bool(lines) and lines[-1].startswith("downloading ")
         return ("The script exceeded the time limit BEFORE the data had loaded (it printed "
                 + ("nothing" if not lines else "no shape or columns") + " before it was stopped)." + last
-                + " Downloads are slow here (well under 1 MB/s), so a file of more than ~30 MB does not load in time,"
-                " and pandas downloads the whole file even with nrows. Use a smaller dataset or file (the verified"
-                " datasets list their file sizes), and print 'loading data...' and the shape right after loading.")
+                + (" The download was still running: fetch() kept what arrived and resumes it in the next run. Keep"
+                   " the same dataset and the same fetch() call (do not switch to another source)."
+                   if downloading else
+                   " Downloads are slow here (about 0.3 MB/s): download every file with fetch(url) from the helpers,"
+                   " which resumes an interrupted download in the next run, instead of pd.read_csv(url), which starts"
+                   " from zero every time.")
+                + " Print 'loading data...' before and the shape right after loading.")
     return ("The script exceeded the time limit AFTER the data loaded, while training/evaluating." + last
             + " Subsample the rows (e.g. 10000, random_state=0), use smaller models (fewer trees, fewer iterations,"
             " fewer CV folds) and keep the 5 seeds; print a line after each seed so the next run shows the progress.")

@@ -133,8 +133,10 @@ Writes **one self-contained Python script**, runs it in the sandbox and fixes it
 - Repeats split/train/evaluate for **5 seeds** (at least 3) and prints `SEED_RESULTS: {...}` per seed, then one
   `RESULTS_JSON: {...}` line with the means. No p-values (computed by the system), no figures.
 - **Offline** (`sandbox.network_isolated: true`): synthetic data or a bundled scikit-learn dataset.
-  **Online**: real public data — the verified datasets if any were found, otherwise OpenML (ARFF read with the `read_openml` helper), MoleculeNet, UCI,
-  raw GitHub files; print the columns after loading and never guess column names.
+  **Online**: real public data — the verified datasets if any were found, otherwise OpenML (`read_openml`), MoleculeNet,
+  UCI, raw GitHub files; every file downloaded with `fetch(url)`, which resumes an interrupted download in the next
+  attempt (see `DATA_LOADER` in [execution](execution.md)); print the columns after loading and never guess column
+  names.
 
 ### Dataset discovery (online only)
 
@@ -150,7 +152,7 @@ problem (with hints for known errors, `error_hints`). Up to `max_debug_iteration
 
 | Problem | When |
 |---------|------|
-| The run failed | Error, timeout (`timeout_hint` says whether the script stopped before the data loaded — a slow download — or while training, from what it printed) |
+| The run failed | Error, timeout (`timeout_hint` says whether the script stopped before the data loaded — a slow download: use `fetch`, or, if a `fetch` download was still running, keep the same call because it resumes — or while training, from what it printed) |
 | Synthetic data although internet is available | Once; the message differs if the real data loaded but later code failed, if the download failed, or if verified datasets exist |
 | All methods gave identical results | Once |
 | Implausible metrics (`implausible_metrics`) | Once: ROC-AUC < 0.4 (inverted anomaly scores), accuracy/F1/AUC exactly 1.0 (label leakage) |

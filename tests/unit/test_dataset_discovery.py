@@ -115,7 +115,7 @@ def test_finder_returns_only_verified_candidates():
     assert "license: mit" in hf.note and "test.csv" in hf.note and "big.csv" not in hf.note
     assert not any("gated" in u for u in urls)
     text = format_candidates(found)
-    assert "VERIFIED DATASETS" in text and "read_openml(2)" in text and 'pd.read_csv("https://' in text
+    assert "VERIFIED DATASETS" in text and "read_openml(2)" in text and 'pd.read_csv(fetch("https://' in text
 
     get, _ = _fake_web(fail_hf_file=True)
     found = asyncio.run(DatasetFinder(get=get)({"datasets": [{"name": "ESOL"}]}))
@@ -375,14 +375,14 @@ def test_openml_loader_reads_arff(tmp_path, monkeypatch):
     """The helper the scripts copy, run on a cached ARFF file with quoted names and values, '?' and a comment."""
     import pytest
     pytest.importorskip("pandas")  # the sandbox has it; the development environment may not
-    from kiwis.execution.dataset_discovery import OPENML_LOADER
+    from kiwis.execution.dataset_discovery import DATA_LOADER
     monkeypatch.chdir(tmp_path)
     (tmp_path / "data").mkdir()
     (tmp_path / "data" / "openml_7.arff").write_text(
         "@relation t\n@attribute 'age' numeric\n@attribute \"work class\" {Private,'Self-emp'}\n"
         "@attribute class {a,b}\n@data\n% a comment\n39, Private,a\n?,'Self-emp',b\n")
     ns = {}
-    exec(OPENML_LOADER, ns)
+    exec(DATA_LOADER, ns)
     df = ns["read_openml"](7)
     assert list(df.columns) == ["age", "work class", "class"] and df.shape == (2, 3)
     assert df["work class"].tolist() == ["Private", "Self-emp"] and df["age"].isna().tolist() == [False, True]
@@ -390,16 +390,20 @@ def test_openml_loader_reads_arff(tmp_path, monkeypatch):
 
 def test_timeout_hint_says_where_the_time_went():
     from kiwis.agents.engineer_agent import timeout_hint
-    assert "BEFORE the data had loaded" in timeout_hint("") and "30 MB" in timeout_hint("")
+    assert "BEFORE the data had loaded" in timeout_hint("") and "fetch(url)" in timeout_hint("")
+    resumed = timeout_hint("loading data...\ndownloading https://x/creditcard.csv from 40 MB...\n")
+    assert "resumes it in the next run" in resumed and "do not switch" in resumed
     assert "'loading data...'" in timeout_hint("loading data...\n") and "BEFORE" in timeout_hint("loading data...\n")
     after = timeout_hint("loading\n(14240, 31)\nseed 0 done\n")
     assert "AFTER the data loaded" in after and "'seed 0 done'" in after
 
 
 def test_hub_files_too_big_to_download_in_time_are_skipped():
+    """fetch resumes a download over several attempts: the 150 MB creditcard.csv is kept, 1 GB files are not."""
     from kiwis.execution.dataset_discovery import _hf_files
-    info = {"siblings": [{"rfilename": "creditcard.csv", "size": 150_828_752}, {"rfilename": "small.csv", "size": 5_000_000}]}
-    assert _hf_files(info) == [("small.csv", 5_000_000)]
+    info = {"siblings": [{"rfilename": "creditcard.csv", "size": 150_828_752}, {"rfilename": "huge.csv", "size": 10**9},
+                         {"rfilename": "small.csv", "size": 5_000_000}]}
+    assert sorted(_hf_files(info)) == [("creditcard.csv", 150_828_752), ("small.csv", 5_000_000)]
 
 
 def _run_loader(tmp_path, monkeypatch, arff, drop_first=False, busy_first=False):
@@ -408,7 +412,7 @@ def _run_loader(tmp_path, monkeypatch, arff, drop_first=False, busy_first=False)
     import http.client
     import types
     import urllib.request
-    from kiwis.execution.dataset_discovery import OPENML_LOADER
+    from kiwis.execution.dataset_discovery import DATA_LOADER
 
     import time
     import urllib.error
@@ -446,7 +450,7 @@ def _run_loader(tmp_path, monkeypatch, arff, drop_first=False, busy_first=False)
     monkeypatch.setitem(sys.modules, "pandas", types.SimpleNamespace(read_csv=lambda buf, **kw: (buf.getvalue(), kw["names"])))
     monkeypatch.chdir(tmp_path)
     ns = {}
-    exec(OPENML_LOADER, ns)
+    exec(DATA_LOADER, ns)
     return ns["read_openml"](42), ranges
 
 
@@ -476,3 +480,32 @@ def test_openml_loader_waits_when_openml_is_busy(tmp_path, monkeypatch):
     arff = b"@relation t\n@attribute a numeric\n@data\n1\n2\n"
     (body, _), ranges = _run_loader(tmp_path, monkeypatch, arff, busy_first=True)
     assert ranges == ["bytes=0-"] and body.strip() == "1\n2"
+
+
+def test_fetch_names_the_file_after_the_url_and_reuses_it(tmp_path, monkeypatch):
+    import types
+    import urllib.request
+    from kiwis.execution.dataset_discovery import DATA_LOADER
+
+    calls = []
+
+    class Resp:
+        status = 200
+        def __init__(self):
+            self._chunks = [b"a,b\n1,2\n"]
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+        def read(self, n=-1):
+            return self._chunks.pop(0) if self._chunks else b""
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=None: calls.append(req.full_url) or Resp())
+    monkeypatch.setitem(sys.modules, "pandas", types.SimpleNamespace())
+    monkeypatch.chdir(tmp_path)
+    ns = {}
+    exec(DATA_LOADER, ns)
+    url = "https://huggingface.co/datasets/lab/cc/resolve/main/creditcard.csv"
+    path = ns["fetch"](url)
+    assert path.startswith("data/") and path.endswith("creditcard.csv") and open(path).read() == "a,b\n1,2\n"
+    assert ns["fetch"](url) == path and calls == [url]  # the second call reuses the file

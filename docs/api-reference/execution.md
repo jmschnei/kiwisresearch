@@ -89,18 +89,26 @@ Models asked to "download the real data" invent dataset names and URLs. Before t
 searches two open catalogues (no API keys) and returns only candidates **verified just now**, with their real column
 names and a snippet that loads them into a DataFrame `df`:
 
-- **OpenML**: the list of active datasets (one request, cached per process) filtered by name, at most 200 000 rows;
-  verified with the feature list and the header of the ARFF file (`https://www.openml.org/data/v1/download/<file id>`).
-  Scripts read that file with the `read_openml(data_id)` helper (it looks up the ARFF file of the dataset) (`OPENML_LOADER`, shown in the engineer prompt): the
-  CSV export `data/get_csv` no longer exists, the Parquet copy needs pyarrow and `fetch_openml`'s ARFF parser fails
-  with the sandbox's pandas. Sparse ARFF datasets are skipped.
-  The helper caches the file under `./data/` and downloads it into `data/openml_<id>.arff.part`, which stays in the
-  workspace between attempts: a dropped connection, or an attempt killed by the time limit, resumes with a `Range`
-  request where it stopped (the 120 MB MNIST file needs more than one 300 s attempt at 0.4 MB/s). It waits 10 s and
-  retries on 429 (OpenML rate-limits concurrent runs) and 5xx, up to 5 tries.
+- **OpenML**: the list of active datasets (one request, cached per process) filtered by name, at most 1 000 000 rows
+  (scripts subsample after loading; candidates over 50 000 rows say so); verified with the feature list and the
+  header of the ARFF file (`https://www.openml.org/data/v1/download/<file id>`). Scripts read it with
+  `read_openml(data_id)`: the CSV export `data/get_csv` no longer exists, the Parquet copy needs pyarrow and
+  `fetch_openml`'s ARFF parser fails with the sandbox's pandas. Sparse ARFF datasets are skipped.
 - **Hugging Face Hub**: dataset search restricted to CSV files (the sandbox has pandas but no pyarrow), at most
-  30 MB (the file is downloaded inside the script's time limit, and downloads from the Hub measured 0.4 MB/s from the
-  sandbox); verified by downloading the first bytes and reading the header (header-less files are detected).
+  160 MB; files over 60 MB carry a note that the download takes more than one attempt. Verified by downloading the
+  first bytes and reading the header (header-less files are detected). Loading code: `pd.read_csv(fetch(url))`.
+
+**Download helpers** (`DATA_LOADER`, shown in the engineer prompt; scripts copy it). Downloads from the sandbox
+measured 0.25–0.4 MB/s, so a large file does not arrive within one 300 s attempt, and `pd.read_csv(url)` starts from
+zero every time:
+
+- `fetch(url, name=None)` returns the local path of the file, downloaded once into `./data/` (named after the URL
+  path unless `name` is given). The download goes to `<path>.part`, which stays in the workspace between attempts: a
+  dropped connection, or an attempt killed by the time limit, resumes with a `Range` request where it stopped (both
+  OpenML and the Hub answer 206). It waits 10 s and retries on 429 (OpenML rate-limits concurrent runs) and 5xx, up
+  to 5 tries, and prints `downloading <url> from <n> MB...`.
+- `read_openml(data_id)` fetches the dataset description (for the ARFF URL) and the ARFF file, and parses it into a
+  DataFrame named after the `@attribute` lines.
 
 Search terms are, in order, the dataset names suggested by the engineer's model, the datasets of the plan, then words
 from the topic and hypothesis. A dataset found by a **partial** name match must also fit the experiment
@@ -115,7 +123,7 @@ error just yields fewer (or no) candidates (the OpenML catalogue request is retr
 | `find_datasets(plan, topic, hypothesis, names=())` | Default finder used by the engineer (`DatasetFinder()(...)`) |
 | `search_terms(...)`, `search_tiers(...)` | The search terms |
 | `context_tokens(*texts)`, `fits_context(name, term, context)` | The relevance check for partial name matches |
-| `OPENML_LOADER`, `arff_columns(sample)` | The `read_openml` helper scripts copy; the column names from an ARFF header |
+| `DATA_LOADER` (alias `OPENML_LOADER`), `arff_columns(sample)` | The `fetch` / `read_openml` helpers scripts copy; the column names from an ARFF header |
 | `format_candidates(candidates)` | The "VERIFIED DATASETS" block of the engineer's prompt |
 | `label_columns(columns)` | Columns that look like the label (`label`, `target`, `class`, `attack`, `fraud`, …) |
 

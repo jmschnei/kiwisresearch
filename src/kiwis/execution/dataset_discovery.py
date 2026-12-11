@@ -4,9 +4,9 @@ Models asked to "download the real data" invent OpenML names and URLs. This modu
 (no API keys) and returns only candidates verified just now, with their real column names and a load snippet:
 
 * OpenML: the list of active datasets (one request, cached per process) filtered by name; verified with the
-  dataset's feature list and the first bytes of its CSV export, which the sandbox loads with ``pandas.read_csv``.
+  dataset's feature list and the first bytes of its ARFF file, which scripts load with ``read_openml``.
 * Hugging Face Hub: dataset search restricted to CSV datasets (the sandbox has pandas but no pyarrow); verified by
-  downloading the first bytes of the file and reading its header.
+  downloading the first bytes of the file and reading its header. Scripts download it with ``fetch``.
 
 Everything is best effort: a network error just yields fewer (or no) candidates.
 """
@@ -29,49 +29,56 @@ OPENML_ARFF = "https://www.openml.org/data/v1/download/{file_id}"
 # OpenML's CSV export (data/get_csv/<file id>) answers 404 since late 2026, the Parquet copy needs pyarrow (not in the
 # sandbox) and sklearn's fetch_openml ARFF parser breaks with the sandbox's pandas: scripts read the ARFF file with
 # this helper, which the engineer prompt shows and every OpenML candidate's loading code calls.
-OPENML_LOADER = '''import http.client, io, json, os, re, time, urllib.error, urllib.request
+DATA_LOADER = '''import http.client, io, json, os, re, time, urllib.error, urllib.parse, urllib.request
 import pandas as pd
 
-def read_openml(data_id):
-    """OpenML dataset <data_id> (the id in https://www.openml.org/d/<data_id>) as a DataFrame; cached under ./data/."""
-    path = f"data/openml_{data_id}.arff"
-    if not os.path.exists(path):
-        os.makedirs("data", exist_ok=True)
-        part, arff_url = path + ".part", None  # .part is kept between runs: a dropped connection or a timed-out run resumes
-        for _ in range(5):
-            try:
-                if arff_url is None:
-                    with urllib.request.urlopen(f"https://www.openml.org/api/v1/json/data/{data_id}", timeout=60) as resp:
-                        arff_url = json.load(resp)["data_set_description"]["url"]
-                done = os.path.getsize(part) if os.path.exists(part) else 0
-                print(f"downloading OpenML {data_id} from {done >> 20} MB...", flush=True)
-                req = urllib.request.Request(arff_url, headers={"Range": f"bytes={done}-"})
-                with urllib.request.urlopen(req, timeout=60) as resp, open(part, "ab" if resp.status == 206 else "wb") as f:
-                    while chunk := resp.read(1 << 20):
-                        f.write(chunk)
+def fetch(url, name=None):
+    """Local path of the file at <url>, downloaded once into ./data/. Downloads are slow here: an interrupted download
+    (dropped connection, or this script stopped by the time limit) is kept in a .part file and the next call, even
+    in the next run, resumes it where it stopped."""
+    path = os.path.join("data", name or re.sub(r"[^\\w.-]", "_", urllib.parse.urlparse(url).path.strip("/"))[-120:])
+    if os.path.exists(path):
+        return path
+    os.makedirs("data", exist_ok=True)
+    part = path + ".part"
+    for _ in range(5):
+        done = os.path.getsize(part) if os.path.exists(part) else 0
+        print(f"downloading {url} from {done >> 20} MB...", flush=True)
+        try:
+            req = urllib.request.Request(url, headers={"Range": f"bytes={done}-"})
+            with urllib.request.urlopen(req, timeout=60) as resp, open(part, "ab" if resp.status == 206 else "wb") as f:
+                while chunk := resp.read(1 << 20):
+                    f.write(chunk)
+            break
+        except urllib.error.HTTPError as e:
+            if e.code == 416:  # nothing left to download
                 break
-            except urllib.error.HTTPError as e:
-                if e.code == 416:  # nothing left to download
-                    break
-                if e.code not in (429, 500, 502, 503, 504):
-                    raise
-                time.sleep(10)  # too many requests or a busy server: wait and retry
-            except (http.client.IncompleteRead, OSError):
-                continue
-        else:
-            raise RuntimeError(f"OpenML dataset {data_id}: download interrupted 5 times")
-        os.replace(part, path)  # no half-written file in the cache if the download fails
-    text = open(path, encoding="utf-8", errors="replace").read()
+            if e.code not in (429, 500, 502, 503, 504):
+                raise
+            time.sleep(10)  # too many requests or a busy server: wait and retry
+        except (http.client.IncompleteRead, OSError):
+            continue
+    else:
+        raise RuntimeError(f"{url}: download interrupted 5 times; run again to resume it")
+    os.replace(part, path)  # no half-written file under the final name
+    return path
+
+def read_openml(data_id):
+    """OpenML dataset <data_id> (the id in https://www.openml.org/d/<data_id>) as a DataFrame."""
+    meta = fetch(f"https://www.openml.org/api/v1/json/data/{data_id}", f"openml_{data_id}.json")
+    arff_url = json.load(open(meta))["data_set_description"]["url"]
+    text = open(fetch(arff_url, f"openml_{data_id}.arff"), encoding="utf-8", errors="replace").read()
     head, body = re.split(r"(?im)^[ \\t]*@data[ \\t]*$", text, maxsplit=1)
     names = [next(g for g in m.groups() if g is not None) for m in
              re.finditer(r"(?im)^[ \\t]*@attribute[ \\t]+(?:'([^']*)'|\\"([^\\"]*)\\"|(\\S+))", head)]
     return pd.read_csv(io.StringIO(body), header=None, names=names, na_values=["?"], quotechar="'",
                        skipinitialspace=True, comment="%")'''
+OPENML_LOADER = DATA_LOADER  # earlier name
 HF_SEARCH = "https://huggingface.co/api/datasets?search={query}&filter=format:csv&limit=5"
 HF_INFO = "https://huggingface.co/api/datasets/{id}?blobs=true"  # blobs: file sizes
 HF_FILE = "https://huggingface.co/datasets/{id}/resolve/main/{path}"
 
-MAX_INSTANCES = 200_000  # CPU sandbox with a time limit of a few minutes
+MAX_INSTANCES = 1_000_000  # scripts subsample after loading; KDDCup99 (494 021 rows) and creditcard (284 807) fit
 MAX_COLUMNS_SHOWN = 30
 _STOPWORDS = {
     "a", "an", "the", "of", "for", "in", "on", "with", "and", "or", "to", "via", "using", "from", "by", "is", "are",
@@ -300,10 +307,11 @@ def csv_sample(sample: bytes, path: str) -> tuple[list[str], list[str]]:
     return columns, numeric
 
 
-# Hugging Face files are downloaded inside the time limit of the script (pandas reads the whole file even with nrows):
-# at the 0.4 MB/s measured from the sandbox, a 150 MB creditcard.csv timed out on every attempt of a run, while
-# 30 MB load in about 75 s. OpenML is served much faster (the 120 MB MNIST ARFF in ~10 s) and is not capped.
-MAX_FILE_BYTES = 30 * 1024 * 1024
+# Downloads from the sandbox measured 0.25-0.4 MB/s (Hugging Face and OpenML alike). Scripts download with ``fetch``,
+# which resumes an interrupted download in the next attempt, so a file that needs more than one attempt's time limit
+# still arrives: 160 MB (the 150 MB Kaggle creditcard.csv) takes two or three attempts. Larger files are skipped.
+MAX_FILE_BYTES = 160 * 1024 * 1024
+SLOW_FILE_BYTES = 60 * 1024 * 1024  # more than one attempt to download: the candidate says so
 
 
 def _hf_files(info: dict) -> list[tuple[str, Optional[int]]]:
@@ -400,7 +408,7 @@ class DatasetFinder:
         return catalogue
 
     async def _verify_openml(self, entries: list[dict]) -> list[DatasetCandidate]:
-        """Loaded from the ARFF file with ``read_openml`` (see ``OPENML_LOADER``); verified by reading the header of
+        """Loaded from the ARFF file with ``read_openml`` (see ``DATA_LOADER``); verified by reading the header of
         that same file (first bytes only)."""
         out = []
         for e in entries:
@@ -416,10 +424,12 @@ class DatasetFinder:
             target = next((f.get("name", "") for f in feats if f.get("is_target") == "true"), "")
             if not columns:
                 continue
+            rows = _quality(e, "NumberOfInstances")
             out.append(DatasetCandidate(
                 source="openml", name=f"{e.get('name')} (OpenML id {did}, version {e.get('version', 1)})",
                 load=f"df = read_openml({did})  # read_openml: the helper in the instructions (copy it into the script)",
-                columns=columns, rows=_quality(e, "NumberOfInstances"), target=target,
+                note=f"{rows} rows: subsample after loading" if rows and rows > 50_000 else "",
+                columns=columns, rows=rows, target=target,
                 url=f"https://www.openml.org/d/{did}", matched=e.get("_matched", "")))
         return out
 
@@ -469,12 +479,14 @@ class DatasetFinder:
             return None
         sep = ', sep="\\t"' if path.lower().endswith(".tsv") else ""
         notes = [f"file size: {_size(size)}" if isinstance(size, int) else ""]
+        if isinstance(size, int) and size > SLOW_FILE_BYTES:
+            notes.append(f"the download takes about {round(size / 0.3e6 / 60)} min, more than one attempt: fetch resumes it")
         license_ = (info.get("cardData") or {}).get("license")
         notes.append(f"license: {license_}" if license_ and license_ != "unknown" else "")
         notes.append("other files: " + ", ".join(f for f, _ in files[1:4]) if len(files) > 1 else "")
         note = "; ".join(n for n in notes if n)
         return DatasetCandidate(source="huggingface", name=f"{ds_id} ({path})",
-                                load=f'import pandas as pd\ndf = pd.read_csv("{url}"{sep})',
+                                load=f'df = pd.read_csv(fetch("{url}"){sep})  # fetch: the helper in the instructions',
                                 columns=columns, url=url, note=note, matched=term)
 
 
