@@ -80,6 +80,10 @@ can confirm or refute**: *"&lt;proposed method&gt; achieves better &lt;metric&gt
 - If the selected hypothesis is not a comparison (`is_comparative`), the agent takes, in this order: another
   comparative candidate from the list, one built from the selected hypothesis' structured fields (`from_parts`), or a
   reformulation by the model; failing all, the selected one unchanged (`hypothesis_form: "not_comparative"`).
+- The metric must fit the task: accuracy, F1 or ROC-AUC for a class or label, MAE or RMSE for a number. When topic or
+  hypothesis name a classification (classification, detection, fraud, sentiment, digit...) and neither names a
+  regression or forecast, `fit_metric` replaces "lower/better MAE, RMSE or MSE" in the hypothesis with
+  "higher accuracy".
 - `data`: `hypotheses`, `rationale`, `selected_hypothesis`, `hypothesis_form` (how the final text was obtained).
 
 Skipped when the run is started with a hypothesis.
