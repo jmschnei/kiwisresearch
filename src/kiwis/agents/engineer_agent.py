@@ -521,6 +521,11 @@ _ERROR_HINTS = [
                 r"minimum number of groups for any class", re.IGNORECASE),
      "Some classes are too rare for a stratified split: make the task binary when the hypothesis allows it (e.g. "
      "normal vs. attack), or merge classes with fewer than 10 rows into 'other' / drop them, before splitting."),
+    (re.compile(r"Input (?:X |y )?contains NaN|Input contains NaN|estimators that handle NaN", re.IGNORECASE),
+     "The data has missing values (OpenML marks them '?', read as NaN). Impute INSIDE the model pipeline so every "
+     "column is covered, including the ones created by encoding: numeric columns SimpleImputer(strategy='median'), "
+     "string columns SimpleImputer(strategy='most_frequent') before the encoder, in a ColumnTransformer; drop rows "
+     "whose TARGET is missing (`df = df.dropna(subset=[target])`). Do not impute only some columns."),
     (re.compile(r"ModuleNotFoundError: No module named", re.IGNORECASE),
      "That package is not installed and cannot be installed: use numpy/pandas/scipy/scikit-learn instead."),
 ]
