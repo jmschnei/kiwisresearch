@@ -386,3 +386,17 @@ def test_openml_loader_reads_arff(tmp_path, monkeypatch):
     df = ns["read_openml"](7)
     assert list(df.columns) == ["age", "work class", "class"] and df.shape == (2, 3)
     assert df["work class"].tolist() == ["Private", "Self-emp"] and df["age"].isna().tolist() == [False, True]
+
+
+def test_timeout_hint_says_where_the_time_went():
+    from kiwis.agents.engineer_agent import timeout_hint
+    assert "BEFORE the data had loaded" in timeout_hint("") and "30 MB" in timeout_hint("")
+    assert "'loading data...'" in timeout_hint("loading data...\n") and "BEFORE" in timeout_hint("loading data...\n")
+    after = timeout_hint("loading\n(14240, 31)\nseed 0 done\n")
+    assert "AFTER the data loaded" in after and "'seed 0 done'" in after
+
+
+def test_hub_files_too_big_to_download_in_time_are_skipped():
+    from kiwis.execution.dataset_discovery import _hf_files
+    info = {"siblings": [{"rfilename": "creditcard.csv", "size": 150_828_752}, {"rfilename": "small.csv", "size": 5_000_000}]}
+    assert _hf_files(info) == [("small.csv", 5_000_000)]

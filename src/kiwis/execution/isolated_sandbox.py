@@ -11,6 +11,21 @@ from typing import Optional
 
 from .sandbox import CodeSandbox, ExecutionResult, ExecutionStatus
 
+MAX_OUTPUT_BYTES = 10_000_000
+
+
+async def _read_all(stream, limit: int = MAX_OUTPUT_BYTES) -> bytes:
+    """Everything ``stream`` yields until EOF (the process ended or was killed); beyond ``limit`` bytes the rest is
+    read and dropped, so a chatty script cannot block on a full pipe."""
+    chunks, size = [], 0
+    while True:
+        chunk = await stream.read(65536)
+        if not chunk:
+            return b"".join(chunks)
+        if size < limit:
+            chunks.append(chunk[: limit - size])
+            size += len(chunks[-1])
+
 
 class IsolatedSandbox(CodeSandbox):
     """Subprocess-based sandbox for Python and LaTeX execution.
@@ -73,20 +88,24 @@ class IsolatedSandbox(CodeSandbox):
                 limit=10_000_000,  # 10 MB output limit
             )
 
+            # read the output as it comes, so what was printed before a timeout is kept
+            out_task = asyncio.create_task(_read_all(process.stdout))
+            err_task = asyncio.create_task(_read_all(process.stderr))
+            limit = timeout or self._timeout
             try:
-                stdout, stderr = await asyncio.wait_for(
-                    process.communicate(),
-                    timeout=(timeout or self._timeout),
-                )
+                await asyncio.wait_for(process.wait(), timeout=limit)
             except asyncio.TimeoutError:
                 process.kill()
                 await process.wait()
+                out, err = await out_task, await err_task
                 elapsed = time.monotonic() - start_time
                 return ExecutionResult(
                     status=ExecutionStatus.TIMEOUT,
-                    stdout="", stderr="Execution timed out",
+                    stdout=out.decode("utf-8", errors="replace"),
+                    stderr=(err.decode("utf-8", errors="replace") + f"\nExecution timed out after {limit}s").lstrip("\n"),
                     execution_time_seconds=elapsed,
                 )
+            stdout, stderr = await out_task, await err_task
 
             exit_code = process.returncode
             elapsed = time.monotonic() - start_time

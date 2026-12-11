@@ -57,8 +57,9 @@ def test_no_network_by_default(tmp_path):
 
 
 def test_timeout_kills_the_container(tmp_path):
-    r = run(sandbox(tmp_path, timeout=3).execute_python("import time\ntime.sleep(60)\n"))
+    r = run(sandbox(tmp_path, timeout=3).execute_python("import time\nprint('loading data...')\ntime.sleep(60)\n"))
     assert r.status == ExecutionStatus.TIMEOUT and r.execution_time_seconds < 30
+    assert "loading data..." in r.stdout and "timed out after 3s" in r.stderr  # the output before the kill is kept
     assert containers_left() == []
 
 

@@ -281,7 +281,10 @@ def csv_sample(sample: bytes, path: str) -> tuple[list[str], list[str]]:
     return columns, numeric
 
 
-MAX_FILE_BYTES = 200 * 1024 * 1024
+# Hugging Face files are downloaded inside the time limit of the script (pandas reads the whole file even with nrows):
+# at the 0.4 MB/s measured from the sandbox, a 150 MB creditcard.csv timed out on every attempt of a run, while
+# 30 MB load in about 75 s. OpenML is served much faster (the 120 MB MNIST ARFF in ~10 s) and is not capped.
+MAX_FILE_BYTES = 30 * 1024 * 1024
 
 
 def _hf_files(info: dict) -> list[tuple[str, Optional[int]]]:

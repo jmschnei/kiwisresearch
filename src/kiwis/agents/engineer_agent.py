@@ -393,7 +393,7 @@ split, print the metrics, the SEED_RESULTS lines and the RESULTS_JSON line (no f
         self._bug_count += 1
         error = problem or result.stderr or result.error_traceback or f"Execution status: {result.status.name}"
         if result.status.name == "TIMEOUT":
-            error += "\nThe script exceeded the time limit: use less data, fewer epochs and smaller models."
+            error += "\n" + timeout_hint(result.stdout)
         hints = error_hints(error)
         if hints:
             error += "\nHow to fix this kind of error:\n" + "\n".join(f"- {h}" for h in hints)
@@ -550,6 +550,23 @@ def implausible_metrics(metrics: dict) -> list[str]:
     return issues
 
 
+def timeout_hint(stdout: str) -> str:
+    """Where a script that hit the time limit spent its time, from what it printed before it was stopped. A real run
+    timed out four times downloading a 150 MB CSV while each fix only shrank the models: nothing had been printed."""
+    lines = [line.strip() for line in (stdout or "").splitlines() if line.strip()]
+    loaded = any(_SHAPE.search(line) or "columns" in line.lower() for line in lines)
+    last = f" The last line it printed: {lines[-1][:200]!r}." if lines else ""
+    if not loaded:
+        return ("The script exceeded the time limit BEFORE the data had loaded (it printed "
+                + ("nothing" if not lines else "no shape or columns") + " before it was stopped)." + last
+                + " Downloads are slow here (well under 1 MB/s), so a file of more than ~30 MB does not load in time,"
+                " and pandas downloads the whole file even with nrows. Use a smaller dataset or file (the verified"
+                " datasets list their file sizes), and print 'loading data...' and the shape right after loading.")
+    return ("The script exceeded the time limit AFTER the data loaded, while training/evaluating." + last
+            + " Subsample the rows (e.g. 10000, random_state=0), use smaller models (fewer trees, fewer iterations,"
+            " fewer CV folds) and keep the 5 seeds; print a line after each seed so the next run shows the progress.")
+
+
 def error_hints(error: str) -> list[str]:
     """Concrete fixes for known error patterns in ``error`` (empty when none matches)."""
     return [hint for pattern, hint in _ERROR_HINTS if pattern.search(error or "")]
@@ -558,6 +575,7 @@ def error_hints(error: str) -> list[str]:
 _DOWNLOAD_ERROR = re.compile(r"HTTP Error \d{3}|URLError|HTTPError|Name or service not known|name resolution|"
                              r"Connection (?:refused|reset)|timed out|OpenMLError|could not (?:download|fetch|load)",
                              re.IGNORECASE)
+_SHAPE = re.compile(r"\(\d+,\s*\d+\)")  # a printed DataFrame shape, e.g. (14240, 31)
 _METRIC_LINE = re.compile(r"^\s*([A-Za-z][\w \-./()]{0,60}?)\s*[:=]\s*(-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)\s*$", re.MULTILINE)
 
 

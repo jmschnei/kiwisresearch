@@ -146,7 +146,7 @@ problem (with hints for known errors, `error_hints`). Up to `max_debug_iteration
 
 | Problem | When |
 |---------|------|
-| The run failed | Error, timeout |
+| The run failed | Error, timeout (`timeout_hint` says whether the script stopped before the data loaded — a slow download — or while training, from what it printed) |
 | Synthetic data although internet is available | Once; the message differs if the real data loaded but later code failed, if the download failed, or if verified datasets exist |
 | All methods gave identical results | Once |
 | Implausible metrics (`implausible_metrics`) | Once: ROC-AUC < 0.4 (inverted anomaly scores), accuracy/F1/AUC exactly 1.0 (label leakage) |

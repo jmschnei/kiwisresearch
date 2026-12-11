@@ -141,7 +141,14 @@ WORKDIR /workspace
                 _, out, err = await self._docker("start", "-a", name, timeout=timeout)
             except asyncio.TimeoutError:
                 await self._docker("kill", name, timeout=30)
-                return ExecutionResult(ExecutionStatus.TIMEOUT, stderr=f"Execution timed out after {timeout}s",
+                # what the script printed before it was stopped: without it a fix cannot tell a slow download
+                # (nothing printed) from slow training (the data loaded, then nothing)
+                try:
+                    _, out, err = await self._docker("logs", name, timeout=30)
+                except Exception:  # noqa: BLE001
+                    out, err = b"", b""
+                stderr = (err.decode(errors="replace") + f"\nExecution timed out after {timeout}s").lstrip("\n")
+                return ExecutionResult(ExecutionStatus.TIMEOUT, stdout=out.decode(errors="replace"), stderr=stderr,
                                        execution_time_seconds=elapsed())
 
             _, info, _ = await self._docker("inspect", "-f", "{{.State.ExitCode}} {{.State.OOMKilled}}", name, timeout=30)

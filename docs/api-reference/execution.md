@@ -7,7 +7,7 @@ Package `kiwis.execution`: where the generated experiment code runs, and how rea
 ## Interface — `execution/sandbox.py`
 
 ### `ExecutionStatus(str, Enum)`
-`SUCCESS`, `FAILED`, `TIMEOUT`, `ERROR`.
+`SUCCESS`, `FAILED`, `TIMEOUT`, `ERROR`. A `TIMEOUT` result keeps what the script printed before it was stopped.
 
 ### `ExecutionResult` (dataclass)
 
@@ -95,7 +95,8 @@ names and a snippet that loads them into a DataFrame `df`:
   CSV export `data/get_csv` no longer exists, the Parquet copy needs pyarrow and `fetch_openml`'s ARFF parser fails
   with the sandbox's pandas. Sparse ARFF datasets are skipped.
 - **Hugging Face Hub**: dataset search restricted to CSV files (the sandbox has pandas but no pyarrow), at most
-  200 MB; verified by downloading the first bytes and reading the header (header-less files are detected).
+  30 MB (the file is downloaded inside the script's time limit, and downloads from the Hub measured 0.4 MB/s from the
+  sandbox); verified by downloading the first bytes and reading the header (header-less files are detected).
 
 Search terms are, in order, the dataset names suggested by the engineer's model, the datasets of the plan, then words
 from the topic and hypothesis. A dataset found by a **partial** name match must also fit the experiment
