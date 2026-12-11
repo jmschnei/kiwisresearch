@@ -117,3 +117,16 @@ def test_isolated_sandbox_runs_with_a_relative_base_dir(tmp_path, monkeypatch):
     result = asyncio.run(box.execute_python("print('ok')", filename="experiment.py"))
     assert result.status == ExecutionStatus.SUCCESS and result.stdout.strip() == "ok"
     assert box.work_dir == str(tmp_path / "output/runs/x/sandbox/work")
+
+
+def test_isolated_timeout_keeps_what_was_printed(tmp_path):
+    """The output printed before the time limit tells a slow download (nothing printed) from slow training."""
+    import asyncio
+    from kiwis.execution.isolated_sandbox import IsolatedSandbox
+    from kiwis.execution.sandbox import ExecutionStatus
+    code = "import sys, time\nprint('loading data...')\nprint('warn', file=sys.stderr)\ntime.sleep(30)\n"
+    r = asyncio.run(IsolatedSandbox(base_dir=str(tmp_path), timeout=2).execute_python(code, "x.py"))
+    assert r.status == ExecutionStatus.TIMEOUT and r.execution_time_seconds < 10
+    assert r.stdout.strip() == "loading data..." and r.stderr.startswith("warn") and "timed out after 2s" in r.stderr
+    ok = asyncio.run(IsolatedSandbox(base_dir=str(tmp_path), timeout=10).execute_python("print('x' * 200000)", "y.py"))
+    assert ok.status == ExecutionStatus.SUCCESS and len(ok.stdout.strip()) == 200000

@@ -31,7 +31,9 @@ Every hypothesis must be ONE comparison that a single experiment can confirm or 
   Bad (not testable as a comparison): "Models with different embeddings exhibit varying performance", "We explore
   whether attention helps", "Attention can be useful".
 Write hypotheses about the research domain below, with methods, baselines and datasets from that domain.
-The baseline must be a concrete, standard method, and the metric a standard one (MAE, RMSE, accuracy, F1, ROC-AUC...).
+The baseline must be a concrete, standard method, and the metric a standard one that fits the task: accuracy, F1
+or ROC-AUC when the model predicts a class or label (classification, detection, recognition, sentiment, fraud...);
+MAE or RMSE only when it predicts a number (regression, forecasting).
 The experiment will run in a few minutes on a CPU with ONLY numpy, pandas, scipy and scikit-learn (no PyTorch,
 TensorFlow, XGBoost, LightGBM or pre-trained models). Both methods must be implementable with these, e.g. an
 MLPClassifier instead of a CNN or LSTM, HistGradientBoosting instead of XGBoost, TF-IDF features instead of embeddings.
@@ -125,6 +127,7 @@ Identify research gaps and propose hypotheses. Generate 3-5 novel hypotheses."""
             # small models sometimes return an out-of-range or non-integer index
             top = hypotheses[idx] if isinstance(idx, int) and 0 <= idx < len(hypotheses) else hypotheses[0]
             context.hypothesis, form = await self._comparative(top, hypotheses, context)
+            context.hypothesis = fit_metric(context.hypothesis, context.research_topic)
 
         self.state = AgentState.COMPLETED
         self.output = AgentOutput(
@@ -138,7 +141,8 @@ Identify research gaps and propose hypotheses. Generate 3-5 novel hypotheses."""
 
     REFORMULATE_PROMPT = """Rewrite this research hypothesis as ONE comparison that a single experiment can confirm or
 refute: "<proposed method> achieves better <metric> than <baseline> on <dataset or task>". Keep its idea; pick a
-concrete standard baseline and metric if it names none.
+concrete standard baseline and metric if it names none (accuracy, F1 or ROC-AUC for a class or label; MAE or RMSE
+for a number).
 
 Research domain: {topic}
 Hypothesis: {hypothesis}
@@ -188,6 +192,23 @@ _VAGUE = re.compile(r"\b(?:varying|vary|varies|explore|explores|investigate|inve
 def is_comparative(hypothesis: str) -> bool:
     """A testable comparison ("A achieves lower MAE than B") rather than a vague claim ("... varying performance")."""
     return bool(hypothesis and len(hypothesis) >= 20 and _COMPARISON.search(hypothesis) and not _VAGUE.search(hypothesis))
+
+
+_CLASSIFICATION = re.compile(r"classif|detect|recogni|sentiment|fraud|spam|intrusion|churn|diagnos|digit|"
+                             r"\bclass(?:es)?\b|\blabels?\b", re.IGNORECASE)
+_REGRESSION = re.compile(r"forecast|regress", re.IGNORECASE)
+_ERROR_METRIC = re.compile(r"\b(?:lower|better|higher|smaller|reduced)\s+(?:"
+                           r"(?:mean\s+absolute|root\s+mean\s+squared?|mean\s+squared?)\s+error(?:\s*\((?:MAE|RMSE|MSE)\))?"
+                           r"|(?:MAE|RMSE|MSE)\b)", re.IGNORECASE)
+
+
+def fit_metric(hypothesis: str, topic: str = "") -> str:
+    """The hypothesis with an error metric (MAE, RMSE, MSE) replaced by accuracy when the task is a classification:
+    small models copy "MAE" into hypotheses about digits or fraud, and the experiment then cannot measure it."""
+    text = f"{topic} {hypothesis}"
+    if not _CLASSIFICATION.search(text) or _REGRESSION.search(text):
+        return hypothesis
+    return _ERROR_METRIC.sub("higher accuracy", hypothesis)
 
 
 def from_parts(h: dict) -> str:

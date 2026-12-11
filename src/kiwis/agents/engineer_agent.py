@@ -65,8 +65,9 @@ nothing else."""
     ONLINE = """- Internet access is available: use REAL public data. If the request lists VERIFIED DATASETS, use one of them with
   its exact loading code and column names. Otherwise get the dataset named in the plan (or the closest public
   equivalent), preferring sources you can address by name over guessed URLs:
-  * OpenML: pandas.read_csv("https://www.openml.org/data/get_csv/<file id>", na_values=["?"]) (do NOT use
-    sklearn.datasets.fetch_openml: its ARFF parser fails in this sandbox)
+  * OpenML: copy this helper into the script and call read_openml(<dataset id>) (the id in www.openml.org/d/<id>, e.g. 554 = mnist_784) (do NOT use
+    sklearn.datasets.fetch_openml: its ARFF parser fails in this sandbox; the old data/get_csv URL no longer exists):
+{openml_loader}
   * direct files from stable hosts, read with pandas.read_csv(url): MoleculeNet/DeepChem CSVs under
     https://deepchemdata.s3-us-west-1.amazonaws.com/datasets/ (e.g. delaney-processed.csv, SAMPL.csv, lipo.csv,
     BBBP.csv, tox21.csv.gz), UCI files under https://archive.ics.uci.edu/, raw GitHub files of well-known repos.
@@ -104,7 +105,9 @@ nothing else."""
         return bool(getattr(self._sandbox, "network_enabled", False))
 
     def system_prompt(self) -> str:
-        return self.SYSTEM_PROMPT.replace("{environment}", self.ONLINE if self.network else self.OFFLINE)
+        from ..execution.dataset_discovery import OPENML_LOADER
+        online = self.ONLINE.replace("{openml_loader}", f"```python\n{OPENML_LOADER}\n```")
+        return self.SYSTEM_PROMPT.replace("{environment}", online if self.network else self.OFFLINE)
 
     async def _ask(self, prompt: str) -> str:
         from ..models.base import ChatMessage, ModelConfig
@@ -390,7 +393,7 @@ split, print the metrics, the SEED_RESULTS lines and the RESULTS_JSON line (no f
         self._bug_count += 1
         error = problem or result.stderr or result.error_traceback or f"Execution status: {result.status.name}"
         if result.status.name == "TIMEOUT":
-            error += "\nThe script exceeded the time limit: use less data, fewer epochs and smaller models."
+            error += "\n" + timeout_hint(result.stdout)
         hints = error_hints(error)
         if hints:
             error += "\nHow to fix this kind of error:\n" + "\n".join(f"- {h}" for h in hints)
@@ -518,6 +521,11 @@ _ERROR_HINTS = [
                 r"minimum number of groups for any class", re.IGNORECASE),
      "Some classes are too rare for a stratified split: make the task binary when the hypothesis allows it (e.g. "
      "normal vs. attack), or merge classes with fewer than 10 rows into 'other' / drop them, before splitting."),
+    (re.compile(r"Input (?:X |y )?contains NaN|Input contains NaN|estimators that handle NaN", re.IGNORECASE),
+     "The data has missing values (OpenML marks them '?', read as NaN). Impute INSIDE the model pipeline so every "
+     "column is covered, including the ones created by encoding: numeric columns SimpleImputer(strategy='median'), "
+     "string columns SimpleImputer(strategy='most_frequent') before the encoder, in a ColumnTransformer; drop rows "
+     "whose TARGET is missing (`df = df.dropna(subset=[target])`). Do not impute only some columns."),
     (re.compile(r"ModuleNotFoundError: No module named", re.IGNORECASE),
      "That package is not installed and cannot be installed: use numpy/pandas/scipy/scikit-learn instead."),
 ]
@@ -547,6 +555,23 @@ def implausible_metrics(metrics: dict) -> list[str]:
     return issues
 
 
+def timeout_hint(stdout: str) -> str:
+    """Where a script that hit the time limit spent its time, from what it printed before it was stopped. A real run
+    timed out four times downloading a 150 MB CSV while each fix only shrank the models: nothing had been printed."""
+    lines = [line.strip() for line in (stdout or "").splitlines() if line.strip()]
+    loaded = any(_SHAPE.search(line) or "columns" in line.lower() for line in lines)
+    last = f" The last line it printed: {lines[-1][:200]!r}." if lines else ""
+    if not loaded:
+        return ("The script exceeded the time limit BEFORE the data had loaded (it printed "
+                + ("nothing" if not lines else "no shape or columns") + " before it was stopped)." + last
+                + " Downloads are slow here (well under 1 MB/s), so a file of more than ~30 MB does not load in time,"
+                " and pandas downloads the whole file even with nrows. Use a smaller dataset or file (the verified"
+                " datasets list their file sizes), and print 'loading data...' and the shape right after loading.")
+    return ("The script exceeded the time limit AFTER the data loaded, while training/evaluating." + last
+            + " Subsample the rows (e.g. 10000, random_state=0), use smaller models (fewer trees, fewer iterations,"
+            " fewer CV folds) and keep the 5 seeds; print a line after each seed so the next run shows the progress.")
+
+
 def error_hints(error: str) -> list[str]:
     """Concrete fixes for known error patterns in ``error`` (empty when none matches)."""
     return [hint for pattern, hint in _ERROR_HINTS if pattern.search(error or "")]
@@ -555,6 +580,7 @@ def error_hints(error: str) -> list[str]:
 _DOWNLOAD_ERROR = re.compile(r"HTTP Error \d{3}|URLError|HTTPError|Name or service not known|name resolution|"
                              r"Connection (?:refused|reset)|timed out|OpenMLError|could not (?:download|fetch|load)",
                              re.IGNORECASE)
+_SHAPE = re.compile(r"\(\d+,\s*\d+\)")  # a printed DataFrame shape, e.g. (14240, 31)
 _METRIC_LINE = re.compile(r"^\s*([A-Za-z][\w \-./()]{0,60}?)\s*[:=]\s*(-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)\s*$", re.MULTILINE)
 
 

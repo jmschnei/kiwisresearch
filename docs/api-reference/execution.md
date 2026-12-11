@@ -7,7 +7,7 @@ Package `kiwis.execution`: where the generated experiment code runs, and how rea
 ## Interface — `execution/sandbox.py`
 
 ### `ExecutionStatus(str, Enum)`
-`SUCCESS`, `FAILED`, `TIMEOUT`, `ERROR`.
+`SUCCESS`, `FAILED`, `TIMEOUT`, `ERROR`. A `TIMEOUT` result keeps what the script printed before it was stopped.
 
 ### `ExecutionResult` (dataclass)
 
@@ -90,18 +90,32 @@ searches two open catalogues (no API keys) and returns only candidates **verifie
 names and a snippet that loads them into a DataFrame `df`:
 
 - **OpenML**: the list of active datasets (one request, cached per process) filtered by name, at most 200 000 rows;
-  verified with the feature list and the first bytes of the CSV export (`https://www.openml.org/data/get_csv/<id>`).
+  verified with the feature list and the header of the ARFF file (`https://www.openml.org/data/v1/download/<file id>`).
+  Scripts read that file with the `read_openml(data_id)` helper (it looks up the ARFF file of the dataset) (`OPENML_LOADER`, shown in the engineer prompt): the
+  CSV export `data/get_csv` no longer exists, the Parquet copy needs pyarrow and `fetch_openml`'s ARFF parser fails
+  with the sandbox's pandas. Sparse ARFF datasets are skipped.
+  The helper caches the file under `./data/` and downloads it into `data/openml_<id>.arff.part`, which stays in the
+  workspace between attempts: a dropped connection, or an attempt killed by the time limit, resumes with a `Range`
+  request where it stopped (the 120 MB MNIST file needs more than one 300 s attempt at 0.4 MB/s). It waits 10 s and
+  retries on 429 (OpenML rate-limits concurrent runs) and 5xx, up to 5 tries.
 - **Hugging Face Hub**: dataset search restricted to CSV files (the sandbox has pandas but no pyarrow), at most
-  200 MB; verified by downloading the first bytes and reading the header (header-less files are detected).
+  30 MB (the file is downloaded inside the script's time limit, and downloads from the Hub measured 0.4 MB/s from the
+  sandbox); verified by downloading the first bytes and reading the header (header-less files are detected).
 
 Search terms are, in order, the dataset names suggested by the engineer's model, the datasets of the plan, then words
-from the topic and hypothesis. Everything is best effort: a network error just yields fewer (or no) candidates.
+from the topic and hypothesis. A dataset found by a **partial** name match must also fit the experiment
+(`fits_context`): every word of its name that the search term does not explain has to be a number, a generic word
+(`subset`, `full`, `processed` …) or a word of the topic, hypothesis or dataset names — "KDD-CUP" no longer brings
+`KDDCup09_appetency` (a marketing table) to an intrusion-detection experiment. Everything is best effort: a network
+error just yields fewer (or no) candidates (the OpenML catalogue request is retried once).
 
 | Name | Description |
 |------|-------------|
 | `DatasetCandidate` | `source` (`openml` / `huggingface`), `name`, `load` (Python code), `columns`, `rows`, `target`, `url`, `note`, `matched` (the search term that found it) |
 | `find_datasets(plan, topic, hypothesis, names=())` | Default finder used by the engineer (`DatasetFinder()(...)`) |
 | `search_terms(...)`, `search_tiers(...)` | The search terms |
+| `context_tokens(*texts)`, `fits_context(name, term, context)` | The relevance check for partial name matches |
+| `OPENML_LOADER`, `arff_columns(sample)` | The `read_openml` helper scripts copy; the column names from an ARFF header |
 | `format_candidates(candidates)` | The "VERIFIED DATASETS" block of the engineer's prompt |
 | `label_columns(columns)` | Columns that look like the label (`label`, `target`, `class`, `attack`, `fraud`, …) |
 

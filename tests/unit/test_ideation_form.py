@@ -72,3 +72,16 @@ def test_reformulation_and_fallback():
     # the reformulation is still vague (twice: answer + reformat retry): the original is kept and flagged
     state, out, _ = _run(_reply({"hypothesis": VAGUE}), json.dumps({"hypothesis": VAGUE}))
     assert state.hypothesis == VAGUE and out.data["hypothesis_form"] == "not_comparative"
+
+
+def test_fit_metric_uses_accuracy_for_classification():
+    from kiwis.agents.ideation_agent import fit_metric
+    digits = "handwritten digit classification with small neural networks"
+    assert fit_metric("Pruning achieves lower Mean Absolute Error (MAE) than random pruning on MNIST.", digits) == \
+        "Pruning achieves higher accuracy than random pruning on MNIST."
+    assert fit_metric("A achieves better RMSE than B on transactions.", "credit card fraud detection") == \
+        "A achieves higher accuracy than B on transactions."
+    # a number to predict keeps its error metric
+    assert fit_metric("A achieves better MAE than B.", "short-term forecasting of electricity consumption") == \
+        "A achieves better MAE than B."
+    assert fit_metric("A achieves higher F1 than B.", digits) == "A achieves higher F1 than B."
