@@ -406,7 +406,7 @@ def test_hub_files_too_big_to_download_in_time_are_skipped():
     assert sorted(_hf_files(info)) == [("creditcard.csv", 150_828_752), ("small.csv", 5_000_000)]
 
 
-def _run_loader(tmp_path, monkeypatch, arff, drop_first=False, busy_first=False):
+def _run_loader(tmp_path, monkeypatch, arff, drop_first=False, busy_first=False, short_first=False):
     """read_openml(42) against a fake server that answers Range requests (the first one dropping after 20 bytes if
     ``drop_first``). pandas is replaced by a stub: only the download is tested. Returns (result, Range headers)."""
     import http.client
@@ -421,8 +421,9 @@ def _run_loader(tmp_path, monkeypatch, arff, drop_first=False, busy_first=False)
     monkeypatch.setattr(time, "sleep", lambda s: None)
 
     class Resp:
-        def __init__(self, chunks, status=206):
+        def __init__(self, chunks, status=206, length=None):
             self.status, self._chunks = status, list(chunks)
+            self.headers = {"Content-Length": str(length)} if length is not None else {}
         def __enter__(self):
             return self
         def __exit__(self, *a):
@@ -444,6 +445,8 @@ def _run_loader(tmp_path, monkeypatch, arff, drop_first=False, busy_first=False)
         start = int(req.headers["Range"].split("=")[1].rstrip("-"))
         if drop_first and len(ranges) == 1:
             return Resp([arff[start:start + 20], http.client.IncompleteRead(b"", 10)])
+        if short_first and len(ranges) == 1:  # announces the whole file, sends 20 bytes, closes without an error
+            return Resp([arff[start:start + 20]], length=len(arff) - start)
         return Resp([arff[start:]])
 
     monkeypatch.setattr(urllib.request, "urlopen", urlopen)
@@ -475,6 +478,14 @@ def test_openml_loader_resumes_the_download_of_an_earlier_run(tmp_path, monkeypa
     assert ranges == ["bytes=25-"] and body.strip() == "1\n2"
 
 
+def test_fetch_resumes_when_the_connection_closes_early_without_an_error(tmp_path, monkeypatch):
+    """resp.read(n) returns b"" when the server closes early: a MNIST download stopped at 42 of 128 MB, and the cut
+    file was parsed into 23 288 rows with a last row of NaN. The size announced by Content-Length is checked."""
+    arff = b"@relation t\n@attribute a numeric\n@data\n1\n2\n"
+    (body, _), ranges = _run_loader(tmp_path, monkeypatch, arff, short_first=True)
+    assert ranges == ["bytes=0-", "bytes=20-"] and body.strip() == "1\n2"
+
+
 def test_openml_loader_waits_when_openml_is_busy(tmp_path, monkeypatch):
     """OpenML answers 429 Too Many Requests when several runs query it at once: wait and retry, do not fail."""
     arff = b"@relation t\n@attribute a numeric\n@data\n1\n2\n"
@@ -490,7 +501,7 @@ def test_fetch_names_the_file_after_the_url_and_reuses_it(tmp_path, monkeypatch)
     calls = []
 
     class Resp:
-        status = 200
+        status, headers = 200, {}
         def __init__(self):
             self._chunks = [b"a,b\n1,2\n"]
         def __enter__(self):

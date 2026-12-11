@@ -105,7 +105,8 @@ zero every time:
 - `fetch(url, name=None)` returns the local path of the file, downloaded once into `./data/` (named after the URL
   path unless `name` is given). The download goes to `<path>.part`, which stays in the workspace between attempts: a
   dropped connection, or an attempt killed by the time limit, resumes with a `Range` request where it stopped (both
-  OpenML and the Hub answer 206). It waits 10 s and retries on 429 (OpenML rate-limits concurrent runs) and 5xx, up
+  OpenML and the Hub answer 206). A connection that closes early without an error (`read(n)` just returns no more
+  bytes) is caught by comparing the file with its `Content-Length`. It waits 10 s and retries on 429 (OpenML rate-limits concurrent runs) and 5xx, up
   to 5 tries, and prints `downloading <url> from <n> MB...`.
 - `read_openml(data_id)` fetches the dataset description (for the ARFF URL) and the ARFF file, and parses it into a
   DataFrame named after the `@attribute` lines.

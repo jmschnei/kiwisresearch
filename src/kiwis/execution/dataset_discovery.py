@@ -47,8 +47,12 @@ def fetch(url, name=None):
         try:
             req = urllib.request.Request(url, headers={"Range": f"bytes={done}-"})
             with urllib.request.urlopen(req, timeout=60) as resp, open(part, "ab" if resp.status == 206 else "wb") as f:
+                size = resp.headers.get("Content-Length")
+                total = f.tell() + int(size) if size else None
                 while chunk := resp.read(1 << 20):
                     f.write(chunk)
+            if total and os.path.getsize(part) < total:
+                continue  # the connection closed early without an error (read(n) just returns b""): resume
             break
         except urllib.error.HTTPError as e:
             if e.code == 416:  # nothing left to download
