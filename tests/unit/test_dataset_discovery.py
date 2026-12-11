@@ -402,45 +402,77 @@ def test_hub_files_too_big_to_download_in_time_are_skipped():
     assert _hf_files(info) == [("small.csv", 5_000_000)]
 
 
-def test_openml_loader_resumes_a_dropped_download(tmp_path, monkeypatch):
-    """read_openml looks the ARFF file up by dataset id and resumes with a Range request when the connection drops
-    (seen with the 128 MB MNIST file). pandas is replaced by a stub: only the download is tested here."""
+def _run_loader(tmp_path, monkeypatch, arff, drop_first=False, busy_first=False):
+    """read_openml(42) against a fake server that answers Range requests (the first one dropping after 20 bytes if
+    ``drop_first``). pandas is replaced by a stub: only the download is tested. Returns (result, Range headers)."""
     import http.client
-    import io as _io
     import types
     import urllib.request
     from kiwis.execution.dataset_discovery import OPENML_LOADER
 
-    arff = b"@relation t\n@attribute a numeric\n@data\n1\n2\n"
-    requests = []
+    import time
+    import urllib.error
+
+    ranges, calls = [], []
+    monkeypatch.setattr(time, "sleep", lambda s: None)
 
     class Resp:
-        def __init__(self, status, body, drop=False):
-            self.status, self._body, self._drop = status, body, drop
+        def __init__(self, chunks, status=206):
+            self.status, self._chunks = status, list(chunks)
         def __enter__(self):
             return self
         def __exit__(self, *a):
             return False
-        def read(self):
-            if self._drop:
-                raise http.client.IncompleteRead(self._body, 10)
-            return self._body
+        def read(self, n=-1):
+            chunk = self._chunks.pop(0) if self._chunks else b""
+            if isinstance(chunk, Exception):
+                raise chunk
+            return chunk
 
     def urlopen(req, timeout=None):
         url = req if isinstance(req, str) else req.full_url
-        requests.append((url, None if isinstance(req, str) else req.headers.get("Range")))
+        calls.append(url)
+        if busy_first and len(calls) == 1:
+            raise urllib.error.HTTPError(url, 429, "Too Many Requests", {}, None)
         if "api/v1/json/data/42" in url:
-            return Resp(200, _io.BytesIO(b'{"data_set_description": {"url": "https://x/f.arff"}}').read())
+            return Resp([b'{"data_set_description": {"url": "https://x/f.arff"}}'], 200)
+        ranges.append(req.headers["Range"])
         start = int(req.headers["Range"].split("=")[1].rstrip("-"))
-        return Resp(206, arff[start:start + 20], drop=start == 0) if start == 0 else Resp(206, arff[start:])
+        if drop_first and len(ranges) == 1:
+            return Resp([arff[start:start + 20], http.client.IncompleteRead(b"", 10)])
+        return Resp([arff[start:]])
 
     monkeypatch.setattr(urllib.request, "urlopen", urlopen)
-    fake_pd = types.SimpleNamespace(read_csv=lambda buf, **kw: (buf.getvalue(), kw["names"]))
-    monkeypatch.setitem(sys.modules, "pandas", fake_pd)
+    monkeypatch.setitem(sys.modules, "pandas", types.SimpleNamespace(read_csv=lambda buf, **kw: (buf.getvalue(), kw["names"])))
     monkeypatch.chdir(tmp_path)
     ns = {}
     exec(OPENML_LOADER, ns)
-    body, names = ns["read_openml"](42)
+    return ns["read_openml"](42), ranges
+
+
+def test_openml_loader_resumes_a_dropped_download(tmp_path, monkeypatch):
+    """read_openml looks the ARFF file up by dataset id and resumes with a Range request when the connection drops
+    (seen with the 128 MB MNIST file)."""
+    arff = b"@relation t\n@attribute a numeric\n@data\n1\n2\n"
+    (body, names), ranges = _run_loader(tmp_path, monkeypatch, arff, drop_first=True)
     assert names == ["a"] and body.strip() == "1\n2"
-    assert [r for _, r in requests[1:]] == ["bytes=0-", "bytes=20-"]  # the second request resumes at byte 20
+    assert ranges == ["bytes=0-", "bytes=20-"]  # the second request resumes at byte 20
     assert (tmp_path / "data" / "openml_42.arff").read_bytes() == arff
+    assert not (tmp_path / "data" / "openml_42.arff.part").exists()
+
+
+def test_openml_loader_resumes_the_download_of_an_earlier_run(tmp_path, monkeypatch):
+    """A run killed by the time limit leaves data/openml_<id>.arff.part; the next attempt continues from there
+    instead of downloading the whole file again (MNIST never finished in 300 s otherwise)."""
+    arff = b"@relation t\n@attribute a numeric\n@data\n1\n2\n"
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "openml_42.arff.part").write_bytes(arff[:25])
+    (body, _), ranges = _run_loader(tmp_path, monkeypatch, arff)
+    assert ranges == ["bytes=25-"] and body.strip() == "1\n2"
+
+
+def test_openml_loader_waits_when_openml_is_busy(tmp_path, monkeypatch):
+    """OpenML answers 429 Too Many Requests when several runs query it at once: wait and retry, do not fail."""
+    arff = b"@relation t\n@attribute a numeric\n@data\n1\n2\n"
+    (body, _), ranges = _run_loader(tmp_path, monkeypatch, arff, busy_first=True)
+    assert ranges == ["bytes=0-"] and body.strip() == "1\n2"

@@ -94,6 +94,10 @@ names and a snippet that loads them into a DataFrame `df`:
   Scripts read that file with the `read_openml(data_id)` helper (it looks up the ARFF file of the dataset) (`OPENML_LOADER`, shown in the engineer prompt): the
   CSV export `data/get_csv` no longer exists, the Parquet copy needs pyarrow and `fetch_openml`'s ARFF parser fails
   with the sandbox's pandas. Sparse ARFF datasets are skipped.
+  The helper caches the file under `./data/` and downloads it into `data/openml_<id>.arff.part`, which stays in the
+  workspace between attempts: a dropped connection, or an attempt killed by the time limit, resumes with a `Range`
+  request where it stopped (the 120 MB MNIST file needs more than one 300 s attempt at 0.4 MB/s). It waits 10 s and
+  retries on 429 (OpenML rate-limits concurrent runs) and 5xx, up to 5 tries.
 - **Hugging Face Hub**: dataset search restricted to CSV files (the sandbox has pandas but no pyarrow), at most
   30 MB (the file is downloaded inside the script's time limit, and downloads from the Hub measured 0.4 MB/s from the
   sandbox); verified by downloading the first bytes and reading the header (header-less files are detected).

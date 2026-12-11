@@ -29,7 +29,7 @@ OPENML_ARFF = "https://www.openml.org/data/v1/download/{file_id}"
 # OpenML's CSV export (data/get_csv/<file id>) answers 404 since late 2026, the Parquet copy needs pyarrow (not in the
 # sandbox) and sklearn's fetch_openml ARFF parser breaks with the sandbox's pandas: scripts read the ARFF file with
 # this helper, which the engineer prompt shows and every OpenML candidate's loading code calls.
-OPENML_LOADER = '''import http.client, io, json, os, re, urllib.request
+OPENML_LOADER = '''import http.client, io, json, os, re, time, urllib.error, urllib.request
 import pandas as pd
 
 def read_openml(data_id):
@@ -37,24 +37,30 @@ def read_openml(data_id):
     path = f"data/openml_{data_id}.arff"
     if not os.path.exists(path):
         os.makedirs("data", exist_ok=True)
-        with urllib.request.urlopen(f"https://www.openml.org/api/v1/json/data/{data_id}", timeout=60) as resp:
-            arff_url = json.load(resp)["data_set_description"]["url"]
-        content = b""
-        for _ in range(3):  # a dropped connection resumes where it stopped
-            req = urllib.request.Request(arff_url, headers={"Range": f"bytes={len(content)}-"})
-            with urllib.request.urlopen(req, timeout=60) as resp:
-                if resp.status != 206:
-                    content = b""
-                try:
-                    content += resp.read()
+        part, arff_url = path + ".part", None  # .part is kept between runs: a dropped connection or a timed-out run resumes
+        for _ in range(5):
+            try:
+                if arff_url is None:
+                    with urllib.request.urlopen(f"https://www.openml.org/api/v1/json/data/{data_id}", timeout=60) as resp:
+                        arff_url = json.load(resp)["data_set_description"]["url"]
+                done = os.path.getsize(part) if os.path.exists(part) else 0
+                print(f"downloading OpenML {data_id} from {done >> 20} MB...", flush=True)
+                req = urllib.request.Request(arff_url, headers={"Range": f"bytes={done}-"})
+                with urllib.request.urlopen(req, timeout=60) as resp, open(part, "ab" if resp.status == 206 else "wb") as f:
+                    while chunk := resp.read(1 << 20):
+                        f.write(chunk)
+                break
+            except urllib.error.HTTPError as e:
+                if e.code == 416:  # nothing left to download
                     break
-                except http.client.IncompleteRead as e:
-                    content += e.partial
+                if e.code not in (429, 500, 502, 503, 504):
+                    raise
+                time.sleep(10)  # too many requests or a busy server: wait and retry
+            except (http.client.IncompleteRead, OSError):
+                continue
         else:
-            raise RuntimeError(f"OpenML dataset {data_id}: download interrupted 3 times")
-        with open(path + ".part", "wb") as f:
-            f.write(content)
-        os.replace(path + ".part", path)  # no half-written file in the cache if the download fails
+            raise RuntimeError(f"OpenML dataset {data_id}: download interrupted 5 times")
+        os.replace(part, path)  # no half-written file in the cache if the download fails
     text = open(path, encoding="utf-8", errors="replace").read()
     head, body = re.split(r"(?im)^[ \\t]*@data[ \\t]*$", text, maxsplit=1)
     names = [next(g for g in m.groups() if g is not None) for m in
