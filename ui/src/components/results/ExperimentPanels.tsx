@@ -159,13 +159,17 @@ export function MetricsPanel({ report }: { report: ExperimentReport }) {
                 <YAxis stroke="#6b7280" fontSize={11} width={52} domain={['auto', 'auto']} tickFormatter={(v: number) => fmt(v, 3)} />
                 <Tooltip contentStyle={{ background: '#111827', border: '1px solid #1e2940', borderRadius: 8, fontSize: 12 }} formatter={(v: number) => fmt(v)} />
                 <Legend wrapperStyle={{ fontSize: 11 }} />
-                {chartRows.map((r) => (
-                  <Line key={r.name} type="monotone" dataKey={r.name} stroke={colorOf[r.name]} strokeWidth={r.role === 'proposed' ? 2.5 : 1.5}
-                    dot={{ r: 3 }} strokeDasharray={r.role === 'ablation' ? '4 3' : undefined} />
+                {/* Seeds are separate runs, not a series: points only, no line between them. Each method's ring is smaller
+                    than the previous one's, so methods with the same value show as concentric rings instead of hiding each other. */}
+                {chartRows.map((r, i) => (
+                  <Line key={r.name} dataKey={r.name} stroke={colorOf[r.name]} strokeWidth={0} legendType="circle" isAnimationActive={false}
+                    dot={{ r: Math.max(3, 9 - 3 * i), stroke: colorOf[r.name], strokeWidth: 2, fill: i === chartRows.length - 1 ? colorOf[r.name] : 'none' }}
+                    activeDot={{ r: Math.max(4, 10 - 3 * i), fill: colorOf[r.name] }} />
                 ))}
               </LineChart>
             </ResponsiveContainer>
           </div>
+          <p className="text-[11px] text-gray-600 mt-1">Cada punto es una ejecución con esa semilla. Los anillos concéntricos indican métodos con el mismo valor.</p>
         </div>
       )}
     </Panel>
