@@ -170,6 +170,9 @@ def main(argv: list[str] | None = None):
     serve_parser.add_argument("-c", "--config", help="Path to config file", default=None)
     serve_parser.add_argument("--host", default="127.0.0.1")
     serve_parser.add_argument("--port", type=int, default=8000)
+    serve_parser.add_argument("--cors-origin", action="append", dest="cors_origins", metavar="ORIGIN",
+                              help="Origin the dashboard is served from, e.g. http://localhost:3010 "
+                                   "(repeatable; replaces the default localhost:3000/5173 list)")
 
     # Generate command
     gen_parser = subparsers.add_parser("generate", help="Scaffold a new custom agent module")
@@ -242,7 +245,7 @@ logging:
         from .config.settings import load_settings
         settings = load_settings(args.config)
         setup_logging(settings.logging.level)
-        uvicorn.run(create_app(settings), host=args.host, port=args.port)
+        uvicorn.run(create_app(settings, cors_origins=args.cors_origins), host=args.host, port=args.port)
 
     elif args.command == "generate":
         setup_logging()

@@ -159,6 +159,20 @@ def test_artifact_download_rejects_traversal(tmp_path):
         assert c.get(f"/api/v1/results/{pid}/artifacts/nothing.json/download").status_code == 404
 
 
+def test_cors_origins_replace_the_default_list(tmp_path):
+    def preflight(app, origin):
+        with TestClient(app) as c:
+            r = c.options("/api/v1/pipelines", headers={"Origin": origin, "Access-Control-Request-Method": "GET"})
+            return r.headers.get("access-control-allow-origin")
+
+    assert preflight(make_app(tmp_path), "http://localhost:3000") == "http://localhost:3000"
+    assert preflight(make_app(tmp_path), "http://localhost:3010") is None
+    app = create_app(pipeline_builder=lambda *a: None, jobs_dir=tmp_path / "jobs2",
+                     cors_origins=["http://localhost:3010"])
+    assert preflight(app, "http://localhost:3010") == "http://localhost:3010"
+    assert preflight(app, "http://localhost:3000") is None
+
+
 def test_websocket_streams_events(tmp_path):
     with TestClient(make_app(tmp_path, delay=0.05)) as c:
         with c.websocket_connect("/ws/events") as ws:

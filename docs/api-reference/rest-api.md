@@ -20,7 +20,7 @@ app = create_app(settings)   # also accepts a custom pipeline builder and jobs d
 
   Error codes: `HTTP_404`, `HTTP_409` (e.g. re-running a step of a running job), `VALIDATION_ERROR` (422),
   `UPSTREAM_ERROR` (502, arXiv unreachable).
-- CORS allows the Vite dev servers (`localhost:3000`, `localhost:5173`).
+- CORS allows the Vite dev servers (`localhost:3000`, `localhost:5173`); `kiwis serve --cors-origin` replaces that list.
 
 ## Jobs
 
