@@ -205,7 +205,10 @@ def test_factory_wires_discovery_only_with_network(tmp_path):
     assert AgentFactory(s).create("engineer")._dataset_finder is None  # network isolated by default
     s.sandbox.network_isolated = False
     assert AgentFactory(s).create("engineer")._dataset_finder is not None
-    assert AgentFactory(s).create("ideation")._dataset_finder is not None  # ideation is shown datasets that exist
+    ideation = AgentFactory(s).create("ideation")
+    assert ideation._dataset_finder is not None  # ideation is shown datasets that exist ...
+    namer = ideation._dataset_namer  # ... searched by names from the engineer's model
+    assert namer.args[1].model_name == AgentFactory(s).create("engineer")._model_config.model_name
     s.sandbox.dataset_discovery = False
     assert AgentFactory(s).create("engineer")._dataset_finder is None
     assert AgentFactory(s).create("ideation")._dataset_finder is None

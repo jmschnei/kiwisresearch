@@ -77,8 +77,8 @@ class AgentFactory:
             AgentRole.REVIEWER: a.ReviewerAgent,
         }
 
-    def create(self, role: AgentRole | str) -> Any:
-        role = AgentRole(role)
+    def _model(self, role: AgentRole, meter_as: AgentRole) -> tuple[Any, ModelConfig]:
+        """(provider, model config) of ``role``'s configured model; usage and transcripts are booked to ``meter_as``."""
         cfg = self._settings.agents.get_agent(role)
         provider_name = cfg.provider or infer_provider_name(cfg.model)
         model_name = cfg.model.split("/", 1)[1] if cfg.model.lower().startswith("ollama/") else cfg.model
@@ -86,13 +86,13 @@ class AgentFactory:
         if provider is not None and (self._tracker is not None or self._output_dir is not None):
             from ..models.usage import MeteredProvider
             transcripts = Path(self._output_dir) / "llm" if self._output_dir is not None else None
-            provider = MeteredProvider(provider, self._tracker, agent=role.value, transcript_dir=transcripts)
-        kwargs: dict[str, Any] = {
-            "llm_provider": provider,
-            "model_config": ModelConfig(
-                model_name=model_name, temperature=cfg.temperature, max_tokens=cfg.max_tokens
-            ),
-        }
+            provider = MeteredProvider(provider, self._tracker, agent=meter_as.value, transcript_dir=transcripts)
+        return provider, ModelConfig(model_name=model_name, temperature=cfg.temperature, max_tokens=cfg.max_tokens)
+
+    def create(self, role: AgentRole | str) -> Any:
+        role = AgentRole(role)
+        provider, model_config = self._model(role, role)
+        kwargs: dict[str, Any] = {"llm_provider": provider, "model_config": model_config}
         if role == AgentRole.LIBRARIAN:
             kwargs["vector_store"] = self.vector_store()
         if role == AgentRole.WRITER and self._output_dir is not None:
@@ -102,6 +102,12 @@ class AgentFactory:
                 and sandbox_cfg.dataset_discovery:
             from ..execution.dataset_discovery import find_datasets
             kwargs["dataset_finder"] = find_datasets
+            if role == AgentRole.IDEATION:
+                # dataset names come from the engineer's (larger) model: the 3B ideation model answered "ESOL, Adult,
+                # German Credit" for a credit-card fraud topic
+                from functools import partial
+                from ..agents.engineer_agent import suggest_dataset_names
+                kwargs["dataset_namer"] = partial(suggest_dataset_names, *self._model(AgentRole.ENGINEER, role))
         if role == AgentRole.ENGINEER:
             kwargs["sandbox"] = self._sandbox
         return self._agent_classes()[role](**kwargs)

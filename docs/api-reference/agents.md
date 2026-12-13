@@ -88,8 +88,9 @@ can confirm or refute**: *"&lt;proposed method&gt; achieves better &lt;metric&gt
   detection, not credit risk). With internet access and dataset discovery on, the prompt also lists the verified
   verified datasets found for the topic, to prefer if they fit: otherwise the model names a dataset from memory
   (German Credit for a credit-card fraud topic). The search (the engineer's `find_datasets`) starts from the dataset
-  names the model gives for the topic (`suggest_dataset_names`, shared with the engineer), because the topic's words
-  alone found a synthetic time series for an intrusion topic. Recorded in `execution_results`:
+  names given for the topic by the **engineer's** model (`suggest_dataset_names`, shared with the engineer; the factory
+  passes it as `dataset_namer`), because the topic's words alone found a synthetic time series for an intrusion topic
+  and the 3B ideation model answered "ESOL, Adult, German Credit" for a fraud topic. Recorded in `execution_results`:
   `ideation_dataset_search_names`, `ideation_dataset_candidates`.
 - `data`: `hypotheses`, `rationale`, `selected_hypothesis`, `hypothesis_form` (how the final text was obtained).
 

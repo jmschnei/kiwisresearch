@@ -114,3 +114,20 @@ def test_ideation_is_shown_the_datasets_found_for_the_topic():
     assert "Public datasets found" not in llm.prompts[1] and state.hypothesis  # still runs
     _, _, llm = _run(_reply({"hypothesis": GOOD}))  # no finder (offline sandbox): no list, no extra call
     assert "Public datasets found" not in llm.prompts[0] and len(llm.prompts) == 1
+
+
+def test_ideation_asks_the_given_namer_for_dataset_names():
+    """The factory passes a namer on the engineer's larger model; the ideation model is then asked only once."""
+    seen = []
+
+    async def namer(topic):
+        return ["KDDCup99", "NSL-KDD"]
+
+    async def finder(plan, topic, hypothesis, names=()):
+        seen.append(list(names))
+        return []
+
+    llm, state = _LLM(_reply({"hypothesis": GOOD})), PipelineState(research_topic="network intrusion detection")
+    asyncio.run(IdeationAgent(llm_provider=llm, model_config=ModelConfig(model_name="m"), dataset_finder=finder,
+                              dataset_namer=namer).execute(state))
+    assert seen == [["KDDCup99", "NSL-KDD"]] and len(llm.prompts) == 1

@@ -72,12 +72,14 @@ Respond in structured JSON format:
 }
 ```"""
 
-    def __init__(self, llm_provider=None, model_config=None, dataset_finder=None):
+    def __init__(self, llm_provider=None, model_config=None, dataset_finder=None, dataset_namer=None):
         super().__init__("ideation-agent")
         self._llm = llm_provider
         self._model_config = model_config
         # async (plan, topic, hypothesis) -> [DatasetCandidate]; only with internet access (see the engineer)
         self._dataset_finder = dataset_finder
+        # async (topic) -> [dataset name]; default: ask this agent's own model (see suggest_dataset_names)
+        self._dataset_namer = dataset_namer
 
     async def execute(self, context: AgentContext) -> AgentOutput:
         self.state = AgentState.RUNNING
@@ -158,7 +160,8 @@ Identify research gaps and propose hypotheses. Generate 3-5 novel hypotheses."""
         topic = context.research_topic or ""
         # the topic alone finds whatever shares its words ("anomaly detection" -> a synthetic time series for an
         # intrusion topic); the names a model knows for the task (KDDCup99, NSL-KDD) are searched first
-        names = await suggest_dataset_names(self._llm, self._model_config, topic)
+        names = await (self._dataset_namer(topic) if self._dataset_namer
+                       else suggest_dataset_names(self._llm, self._model_config, topic))
         try:
             candidates = await self._dataset_finder({}, topic, "", names=names)
         except Exception:  # noqa: BLE001 - optional: ideation works without it
