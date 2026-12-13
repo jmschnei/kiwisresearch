@@ -29,6 +29,17 @@ export const CONSENSUS_LABEL: Record<ReviewConsensus, { label: string; variant: 
   rejected: { label: 'Rechazado', variant: 'red' },
 };
 
+/** A review round's raw verdict ("reject", "weak accept", …) as a label in the UI's language. */
+export function reviewVerdict(verdict: string): { label: string; variant: BadgeVariant } {
+  const v = verdict.trim().toLowerCase().replace(/[_-]/g, ' ');
+  if (v.startsWith('weak accept')) return CONSENSUS_LABEL.weak_accept;
+  if (v.startsWith('accept')) return CONSENSUS_LABEL.accepted;
+  if (v.startsWith('weak reject')) return { label: 'Rechazo débil', variant: 'orange' };
+  if (v.includes('reject')) return CONSENSUS_LABEL.rejected;
+  if (v.startsWith('borderline')) return CONSENSUS_LABEL.borderline;
+  return { label: verdict || 'Sin veredicto', variant: 'gray' };
+}
+
 export const RESEARCH_TYPES: { value: string; label: string }[] = [
   { value: 'paper', label: '📝 Artículo completo' },
   { value: 'survey', label: '📚 Survey sistemática' },

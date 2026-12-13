@@ -11,7 +11,7 @@ import {
 } from '@/components/results/ExperimentPanels';
 import { ReproducibilityPanel } from '@/components/results/ReproducibilityPanel';
 import { API_ORIGIN, ApiError, resultsApi } from '@/services/api';
-import { CONSENSUS_LABEL, formatUsd } from '@/lib/format';
+import { CONSENSUS_LABEL, formatUsd, reviewVerdict } from '@/lib/format';
 
 type Tab = 'summary' | 'research' | 'review' | 'artifacts';
 const TABS: { key: Tab; label: string }[] = [
@@ -291,7 +291,7 @@ export function ResultsPage() {
                         <XAxis dataKey="name" stroke="#9ca3af" fontSize={12} />
                         <YAxis domain={[0, 10]} stroke="#6b7280" fontSize={11} width={28} />
                         <Tooltip contentStyle={{ background: '#111827', border: '1px solid #1e2940', borderRadius: 8, fontSize: 12 }} />
-                        <Line type="monotone" dataKey="score" stroke="#a855f7" strokeWidth={2.5} dot={{ r: 5, fill: '#a855f7' }} name="Puntuación" />
+                        <Line type="monotone" dataKey="score" stroke="#a855f7" strokeWidth={2.5} dot={{ r: 5, fill: '#a855f7' }} name="Nota por criterios" />
                       </LineChart>
                     </ResponsiveContainer>
                   </div>
@@ -302,12 +302,19 @@ export function ResultsPage() {
                       <div className="flex items-center justify-between gap-3 flex-wrap">
                         <div className="flex items-center gap-2">
                           <span className="text-sm font-semibold text-gray-200">Ronda {r.round}</span>
-                          <Badge label={r.verdict} variant={/^accept|weak accept/i.test(r.verdict) ? 'green' : /reject/i.test(r.verdict) ? 'red' : 'yellow'} dot />
+                          <Badge label={reviewVerdict(r.verdict).label} variant={reviewVerdict(r.verdict).variant} dot />
                           {r.round < rounds.length && <span className="text-[11px] text-gray-500">→ el artículo se reescribió</span>}
                         </div>
-                        <span className="terminal-font text-sm text-cyber-purple">{r.score}/10 · {r.weaknesses} objeciones{r.fatal > 0 && ` (${r.fatal} fatales)`}</span>
+                        <span className="terminal-font text-sm text-cyber-purple" title="Media de los criterios: cada uno parte de 10 y resta según la gravedad de sus objeciones. No es la decisión del revisor.">
+                          objeciones: {r.weaknesses}{r.fatal > 0 && ` (${r.fatal} fatales)`} · nota por criterios {r.score}/10
+                        </span>
                       </div>
                       {r.rationale && <p className="text-[12px] text-gray-400 mt-2">{r.rationale}</p>}
+                      {reviewVerdict(r.verdict).variant === 'red' && r.score >= 7 && (
+                        <p className="text-[11px] text-cyber-yellow mt-2">
+                          El revisor rechaza el artículo aunque sus objeciones restan poco: la decisión es suya y se basa en lo que explica abajo; la nota solo cuenta las objeciones según su gravedad.
+                        </p>
+                      )}
                       {r.requiredChanges.length > 0 && (
                         <ul className="list-disc pl-5 mt-2 text-[12px] text-gray-400 space-y-0.5">
                           {r.requiredChanges.map((c, i) => <li key={i}>{c}</li>)}
