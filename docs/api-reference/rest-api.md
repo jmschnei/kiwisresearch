@@ -29,6 +29,11 @@ steps, logs and usage; `state.json`; the run's files). Jobs are restored when th
 running is marked failed and its steps can be re-run. Finished jobs can be cleaned up automatically
 (`retention.*`) or on demand.
 
+Runs started with `kiwis run` (`<paths.output>/runs/<name>/` with a `state.json`) are listed too, as read-only jobs
+`cli-<name>` with `"source": "cli"`: their steps come from the state's timeline, and the dashboard never writes into
+their folder. Deleting one or re-running its steps answers 409, and retention and cleanup skip them. Their token
+counts are 0, because `kiwis run` does not save its usage.
+
 While a step runs, agents report progress (`step_progress` pipeline events). The engineer reports the dataset search,
 each script run and its outcome, and why it asks for a fix. `JobManager` turns these into `log_entry` lines.
 

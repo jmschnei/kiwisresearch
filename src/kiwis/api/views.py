@@ -37,6 +37,7 @@ def pipeline_view(job: Job) -> dict:
         "revising": job.revising,
         "reviewRound": job.review_round,
         "reviewMax": job.review_max,
+        "source": job.source,  # "cli": started with `kiwis run`, read-only in the dashboard
     }
 
 

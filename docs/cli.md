@@ -157,7 +157,8 @@ kiwis serve [-c CONFIG] [--host 127.0.0.1] [--port 8000] [--cors-origin ORIGIN .
 ports 3000 and 5173).
 
 Starts the FastAPI backend with uvicorn (needs `pip install -e ".[api]"`). Research jobs are stored in
-`<paths.output>/jobs/p-<id>/` and restored when the server restarts. See the [REST API reference](api-reference/rest-api.md)
+`<paths.output>/jobs/p-<id>/` and restored when the server restarts; the runs of `kiwis run` in
+`<paths.output>/runs/` are listed read-only. See the [REST API reference](api-reference/rest-api.md)
 and the `ui/` folder for the React dashboard.
 
 ---

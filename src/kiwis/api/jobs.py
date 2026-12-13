@@ -133,6 +133,8 @@ class Job:
     review_round: int = 0
     review_max: int = 0
     reproduce_task: Optional[asyncio.Task] = None  # a running re-run of the experiment
+    # "cli": a `kiwis run` folder (<paths.output>/runs/<name>/) shown read-only; the dashboard never writes into it
+    source: str = "dashboard"
 
     @property
     def state(self) -> PipelineState:
@@ -209,7 +211,65 @@ class JobManager:
             except Exception:
                 logger.exception("Could not restore job from %s", meta_path)
         self.apply_retention()
+        return loaded + self._load_cli_runs()
+
+    @property
+    def runs_dir(self) -> Path:
+        """Where ``kiwis run`` writes its runs: ``<paths.output>/runs``, next to the jobs dir."""
+        return self._base_dir.parent / "runs"
+
+    def _load_cli_runs(self) -> int:
+        """Show the runs started with ``kiwis run`` (they have a ``state.json`` but no dashboard ``job.json``)."""
+        loaded = 0
+        for state_path in sorted(self.runs_dir.glob("*/state.json")):
+            try:
+                self._import_cli_run(state_path.parent)
+                loaded += 1
+            except Exception:  # noqa: BLE001 - an old or broken run must not block the others
+                logger.warning("Could not read the CLI run %s", state_path.parent, exc_info=True)
         return loaded
+
+    def _import_cli_run(self, run_dir: Path) -> None:
+        state = PipelineState.from_dict(json.loads((run_dir / "state.json").read_text()))
+        job_id = "cli-" + run_dir.name
+        steps = [{"num": i + 1, "name": row[2], "agent": UI_AGENT_BY_ID[row[3]][1], "status": "waiting",
+                  "justification": "", "codeSnippet": "", "artifacts": []} for i, row in enumerate(PHASE_TABLE)]
+        timeline = [t for t in state.timeline if isinstance(t, dict)]
+        complete = state.phase == PipelinePhase.COMPLETE
+        job = Job(id=job_id, request=CreateResearchRequest(title=state.research_topic or run_dir.name),
+                  tracker=UsageTracker(), output_dir=run_dir, restored_state=state,
+                  status="completed" if complete else "failed", steps=steps, source="cli",
+                  error=None if complete else (str(state.errors[-1]) if state.errors else "La ejecución no terminó"))
+        for t in timeline:
+            try:
+                phase = PipelinePhase(t.get("phase"))
+            except ValueError:
+                continue
+            if phase in PHASE_INDEX and t.get("status") in ("success", "failed"):
+                row = PHASE_TABLE[PHASE_INDEX[phase]]
+                times = {}
+                if isinstance(t.get("timestamp"), (int, float)):  # the timeline records when a step ended
+                    end = float(t["timestamp"])
+                    times = {"startTime": datetime.fromtimestamp(end - float(t.get("duration_seconds") or 0),
+                                                                 timezone.utc).isoformat(),
+                             "endTime": datetime.fromtimestamp(end, timezone.utc).isoformat()}
+                steps[PHASE_INDEX[phase]].update(
+                    status="done" if t["status"] == "success" else "failed",
+                    **times, **self._step_details(job, row[1], phase))
+        if not complete and 0 <= state.current_step < len(steps) and steps[state.current_step]["status"] == "waiting":
+            steps[state.current_step]["status"] = "failed"
+        modified = (run_dir / "state.json").stat().st_mtime
+        stamps = [t["timestamp"] for t in timeline if isinstance(t.get("timestamp"), (int, float))]
+        elapsed = sum(float(t.get("duration_seconds") or 0) for t in timeline)
+        start = min(stamps) - float(timeline[0].get("duration_seconds") or 0) if stamps else modified - elapsed
+        job.created_at = datetime.fromtimestamp(start, timezone.utc).isoformat()
+        job.updated_at = datetime.fromtimestamp(modified, timezone.utc).isoformat()
+        now = time.monotonic()
+        job.started, job.finished = now - elapsed, now
+        job.logs.append({"id": uuid.uuid4().hex[:8], "timestamp": job.updated_at, "agent": "Sistema", "tag": "pipeline",
+                         "text": f"Ejecución lanzada desde la terminal (kiwis run): {run_dir}", "type": "info",
+                         "pipelineId": job_id})
+        self.jobs[job_id] = job
 
     # ------------------------------------------------------------------ storage
     @staticmethod
@@ -237,7 +297,8 @@ class JobManager:
     def cleanup_candidates(self, older_than_days: Optional[int] = None, keep_last: Optional[int] = None,
                            exclude: Optional[str] = None) -> list[Job]:
         """Finished jobs that fall outside the given limits (older than N days, or beyond the newest ``keep_last``)."""
-        finished = sorted((j for j in self.jobs.values() if self._is_finished(j) and j.id != exclude),
+        finished = sorted((j for j in self.jobs.values()
+                           if self._is_finished(j) and j.id != exclude and j.source != "cli"),
                           key=lambda j: j.updated_at, reverse=True)  # newest first
         doomed: dict[str, Job] = {}
         if keep_last is not None:
@@ -311,7 +372,9 @@ class JobManager:
         self.jobs[job_id] = job
 
     def _persist(self, job: Job) -> None:
-        """Write job.json (metadata, steps, logs, usage) and the artifacts. Never raises."""
+        """Write job.json (metadata, steps, logs, usage) and the artifacts. Never raises. CLI runs are never written."""
+        if job.source == "cli":
+            return
         try:
             meta = {
                 "version": 1, "id": job.id, "request": job.request.model_dump(), "status": job.status,
@@ -366,6 +429,8 @@ class JobManager:
 
     async def delete(self, job_id: str) -> None:
         job = self.get(job_id)
+        if job.source == "cli":
+            raise ValueError(f"This run was started with `kiwis run`; delete its folder ({job.output_dir}) instead")
         for task in (job.task, job.reproduce_task):
             if task and not task.done():
                 task.cancel()
@@ -397,6 +462,8 @@ class JobManager:
 
     def reexecute(self, job_id: str, step_num: int, cascade: bool = False) -> str:
         job = self.get(job_id)
+        if job.source == "cli":
+            raise ValueError("This run was started with `kiwis run`; re-run it from the terminal")
         if job.status == "active" or (job.task and not job.task.done()):
             raise ValueError("Pipeline is still running; pause or wait for it to finish")
         if not 1 <= step_num <= len(PHASE_TABLE):

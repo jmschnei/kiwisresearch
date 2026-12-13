@@ -129,7 +129,10 @@ def create_app(
     @app.delete(f"{PREFIX}/pipelines/{{pipeline_id}}")
     async def delete_pipeline(pipeline_id: str):
         job_or_404(pipeline_id)
-        await manager.delete(pipeline_id)
+        try:
+            await manager.delete(pipeline_id)
+        except ValueError as e:
+            raise HTTPException(409, str(e))
         return _ok(None)
 
     @app.get(f"{PREFIX}/pipelines/{{pipeline_id}}/steps")

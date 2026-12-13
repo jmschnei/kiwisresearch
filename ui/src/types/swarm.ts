@@ -43,6 +43,8 @@ export interface PipelineJob {
   revising?: boolean;
   reviewRound?: number;
   reviewMax?: number;
+  /** "cli": started with `kiwis run`; shown read-only (no delete, no step re-runs). */
+  source?: 'dashboard' | 'cli';
 }
 
 export type ResearchType = 'paper' | 'survey' | 'exploration' | 'experiment' | 'benchmark';

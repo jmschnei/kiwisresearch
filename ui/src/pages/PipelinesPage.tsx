@@ -81,7 +81,9 @@ export function PipelinesPage() {
       {(p.status === 'completed' || p.status === 'failed') && (
         <Link to={`/pipelines/${p.id}/results`} className="btn-ghost !py-2 !px-3 text-xs">Resultados</Link>
       )}
-      <button title="Eliminar" aria-label="Eliminar" onClick={() => confirmDelete(p)} className="btn-ghost !p-2 hover:!text-cyber-red"><Trash2 className="w-4 h-4" /></button>
+      {p.source !== 'cli' && (
+        <button title="Eliminar" aria-label="Eliminar" onClick={() => confirmDelete(p)} className="btn-ghost !p-2 hover:!text-cyber-red"><Trash2 className="w-4 h-4" /></button>
+      )}
     </div>
   );
 
@@ -165,6 +167,7 @@ export function PipelinesPage() {
                     <div className="flex items-center gap-3 mb-1">
                       <span className="font-semibold text-gray-100 truncate">{p.name}</span>
                       <Badge label={STATUS_BADGE[p.status].label} variant={STATUS_BADGE[p.status].variant} dot />
+                      {p.source === 'cli' && <span title="Lanzada desde la terminal (kiwis run): solo lectura en el panel"><Badge label="Terminal" variant="gray" /></span>}
                     </div>
                     <div className="text-[11px] text-gray-500" title={dateTime(p.createdAt)}>
                       {p.type} · {p.domain.toUpperCase()} · {timeAgo(p.createdAt)} · {p.elapsedTime} · {p.tokensUsed} tok · {formatUsd(p.spentUsd)}
@@ -195,7 +198,8 @@ export function PipelinesPage() {
                         <div className="font-medium text-gray-100 truncate">{p.name}</div>
                         <div className="text-[10px] text-gray-600">{p.type} · {p.domain.toUpperCase()}</div>
                       </td>
-                      <td className="px-2"><Badge label={STATUS_BADGE[p.status].label} variant={STATUS_BADGE[p.status].variant} dot /></td>
+                      <td className="px-2"><Badge label={STATUS_BADGE[p.status].label} variant={STATUS_BADGE[p.status].variant} dot />
+                        {p.source === 'cli' && <span className="ml-1" title="Lanzada desde la terminal (kiwis run): solo lectura en el panel"><Badge label="Terminal" variant="gray" /></span>}</td>
                       <td className="px-2 text-[12px] text-gray-400 whitespace-nowrap">{dateTime(p.createdAt)}</td>
                       <td className="px-2 terminal-font text-[12px] text-gray-400">{p.elapsedTime}</td>
                       <td className="px-2 terminal-font text-[12px] text-gray-400 text-right">{p.tokensUsed}</td>

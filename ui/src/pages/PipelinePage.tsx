@@ -94,6 +94,7 @@ export function PipelinePage() {
           <div className="flex items-center gap-3 flex-wrap">
             <h1 className="text-base font-bold text-gray-100 truncate max-w-[50%]" title={job.name}>{job.name}</h1>
             <Badge label={badge.label} variant={badge.variant} dot />
+            {job.source === 'cli' && <span title="Lanzada desde la terminal (kiwis run): solo lectura en el panel"><Badge label="Terminal" variant="gray" /></span>}
             {job.status === 'active' && !!job.reviewRound && (
               <Badge label={job.revising ? `Reescribiendo · ronda ${job.reviewRound}/${job.reviewMax}` : `Revisión ${job.reviewRound}/${job.reviewMax}`}
                 variant={job.revising ? 'pink' : 'red'} dot />
@@ -112,7 +113,9 @@ export function PipelinePage() {
               {!running && (
                 <Link to={`/pipelines/${job.id}/results`} className="btn-primary !py-1.5 !px-4 text-xs flex items-center gap-1.5"><FileText className="w-3.5 h-3.5" /> Ver resultados</Link>
               )}
-              <button onClick={onDelete} aria-label="Eliminar" title="Eliminar" className="btn-ghost !p-2 hover:!text-cyber-red"><Trash2 className="w-4 h-4" /></button>
+              {job.source !== 'cli' && (
+                <button onClick={onDelete} aria-label="Eliminar" title="Eliminar" className="btn-ghost !p-2 hover:!text-cyber-red"><Trash2 className="w-4 h-4" /></button>
+              )}
             </div>
           </div>
           <div className="mt-2"><ProgressBar progress={job.progress} color={badge.bar} height={5} /></div>
@@ -153,7 +156,7 @@ export function PipelinePage() {
           onTabChange={setInspectorTab}
           onToggleStep={toggleStep}
           expandedSteps={expandedSteps}
-          onReexecute={running ? undefined : (n, cascade) => reexecute.mutate({ id: job.id, step: n, cascade })}
+          onReexecute={running || job.source === 'cli' ? undefined : (n, cascade) => reexecute.mutate({ id: job.id, step: n, cascade })}
         />
       </aside>
     </div>
