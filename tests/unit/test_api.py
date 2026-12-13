@@ -32,6 +32,9 @@ class FakeAgent:
             data = {"rationale": "because", "hypotheses": [{"hypothesis": "H"}]}
         elif self.role == "engineer":
             state.artifacts["experiment_code"] = "print(1)"
+            self.progress("attempt_started", attempt=1)
+            self.progress("attempt_finished", attempt=1, status="success", seconds=4.2, downloading=False)
+            self.progress("unknown_event")  # not shown
         elif self.role == "writer":
             (self.out_dir / "paper.pdf").write_bytes(b"%PDF-1.4 fake")
             state.paper_draft = {"content": {"title": "Fake Paper", "sections": {"abstract": "Abs"}}}
@@ -99,7 +102,10 @@ def test_full_run_exposes_steps_results_and_costs(tmp_path):
         assert cost["tokensUsed"] == 7 * 1500
         assert "ideador" in c.get(f"/api/v1/costs/breakdown/{pid}").json()["data"]
         assert len(c.get(f"/api/v1/costs/history?pipeline_id={pid}").json()["data"]) == 1
-        assert c.get(f"/api/v1/pipelines/{pid}/logs").json()["data"]
+        logs = c.get(f"/api/v1/pipelines/{pid}/logs").json()["data"]
+        sandbox = [entry["text"] for entry in logs if entry["agent"] == "Sandbox"]
+        assert sandbox[1:3] == ["Intento 1: ejecutando el script en el sandbox…", "Intento 1: el script terminó en 4s"]
+        assert len(sandbox) == 4  # started, the two attempt lines, finished
         assert len(c.get("/api/v1/swarm/agents").json()["data"]) == 7
         assert c.get("/api/v1/swarm/health").json()["data"]["totalAgents"] == 7
 

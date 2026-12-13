@@ -104,7 +104,7 @@ Other methods:
 |--------|-------------|
 | `add_node(name, phase, func, depends_on=None, max_retries=2)` | Add a node; returns the pipeline (chainable) |
 | `await rerun_phase(phase)` | Re-run one phase on the current state (the dashboard's "re-run step") |
-| `add_listener(callback)` | Sync callback receiving events: `step_started`, `step_finished`, `step_failed`, `step_skipped`, `review_round`, `review_decision`, `revision_started`, `revision_finished` |
+| `add_listener(callback)` | Sync callback receiving events: `step_started`, `step_finished`, `step_failed`, `step_skipped`, `step_progress` (an agent's `event` from inside a step, e.g. the engineer's `attempt_started` / `attempt_finished` / `fixing`), `review_round`, `review_decision`, `revision_started`, `revision_finished` |
 | `pause()` / `resume()` / `paused` | Pause before the next node starts (a running node finishes) |
 | `state` | The current `PipelineState` |
 | `phases` | Phases in execution order |

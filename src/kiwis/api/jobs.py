@@ -50,6 +50,48 @@ REVIEW_REASONS = {
     "needs_revision": "se solicita revisión",
 }
 
+# Why the engineer asks for a corrected script (engineer_agent._problem_kind)
+FIX_REASONS = {
+    "failed": "el script terminó con un error",
+    "error": "el script no se pudo ejecutar",
+    "timeout": "se agotó el tiempo",
+    "real_data": "usó datos sintéticos en vez de datos reales",
+    "identical_methods": "todos los métodos dieron exactamente el mismo resultado",
+    "implausible_metrics": "hay métricas inverosímiles",
+    "seeds": "faltan semillas o todas dan lo mismo",
+}
+
+
+def progress_log(event: str, data: dict) -> Optional[tuple[str, str]]:
+    """Log text and type for an agent's step_progress event; None for events the dashboard does not show."""
+    n = data.get("attempt")
+    if event == "datasets_found":
+        count = data.get("count", 0)
+        searched = ", ".join(data.get("names") or [])
+        if not count:
+            return (f"No se encontró ningún dataset público verificado{f' (búsqueda: {searched})' if searched else ''}",
+                    "warning")
+        return f"{count} dataset(s) público(s) verificado(s){f' (búsqueda: {searched})' if searched else ''}", "info"
+    if event == "attempt_started":
+        return f"Intento {n}: ejecutando el script en el sandbox…", "thinking"
+    if event == "attempt_finished":
+        status, secs = data.get("status"), data.get("seconds", 0)
+        if status == "success":
+            return f"Intento {n}: el script terminó en {secs:.0f}s", "success"
+        if status == "timeout":
+            during = " durante la descarga de datos (el siguiente intento la reanuda)" if data.get("downloading") else ""
+            return f"Intento {n}: tiempo agotado tras {secs:.0f}s{during}", "warning"
+        return f"Intento {n}: el script falló tras {secs:.0f}s", "error"
+    if event == "fixing":
+        reason = FIX_REASONS.get(data.get("kind"), "hay un problema en el resultado")
+        return f"Intento {n}: {reason} → el depurador prepara el intento {n + 1}", "warning"
+    if event == "no_fix":
+        return f"Intento {n}: el depurador no devolvió un script corregido", "warning"
+    if event == "kept_earlier_run":
+        return f"El último intento falló: se usan los resultados del intento {n}", "warning"
+    return None
+
+
 # depth level -> extra review rounds on top of the configured pipeline.peer_review_critique_rounds
 DEPTH_EXTRA_ROUNDS = {"fast": None, "standard": 0, "deep": 1, "max": 2}  # fast = exactly one review
 
@@ -445,12 +487,18 @@ class JobManager:
         elif kind == "step_skipped":
             step.update(status="done", justification=ev.get("reason", ""))
             self._log(job, agent_name, role, f"{name}: omitido ({ev.get('reason', '')})", "info")
+        elif kind == "step_progress":
+            shown = progress_log(ev["event"], ev)
+            if shown is None:
+                return
+            self._log(job, agent_name, role, *shown)
+            return
         elif kind == "review_round":
             job.review_round, job.review_max = ev["round"], ev["max_rounds"]
             self._log(job, agent_name, role, f"Ronda de revisión {ev['round']}/{ev['max_rounds']}", "thinking")
         elif kind == "review_decision":
             outcome = REVIEW_REASONS.get(ev["reason"], ev["reason"])
-            text = f"Ronda {ev['round']}: veredicto «{ev['verdict']}», puntuación {ev['score']}/10 → {outcome}"
+            text = f"Ronda {ev['round']}: veredicto «{ev['verdict']}», nota por criterios {ev['score']}/10 → {outcome}"
             step.update(justification=text)
             self._log(job, agent_name, role, text, "warning" if ev["revise"] else "success")
         elif kind == "revision_started":

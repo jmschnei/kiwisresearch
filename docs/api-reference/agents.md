@@ -44,6 +44,7 @@ class BaseAgent(ABC):
     async def execute(self, context) -> AgentOutput       # abstract
     def _get_system_prompt(self) -> str
     def _log_event(self, event: str, details: dict | None = None)   # logs to "kiwis.agent.<name>"
+    def _report(self, event: str, **data)   # calls self.progress(event, **data) if the pipeline set it
     @classmethod
     def get_role(cls) -> str
 ```
