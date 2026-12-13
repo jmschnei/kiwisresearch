@@ -86,9 +86,11 @@ can confirm or refute**: *"&lt;proposed method&gt; achieves better &lt;metric&gt
   "higher accuracy".
 - The dataset must be a public dataset of exactly the topic's task, with its labels (fraud labels for fraud
   detection, not credit risk). With internet access and dataset discovery on, the prompt also lists the verified
-  datasets found from the topic alone (the engineer's `find_datasets`; names in
-  `execution_results["ideation_dataset_candidates"]`), to prefer if they fit: otherwise the model names a dataset from
-  memory (German Credit for a credit-card fraud topic).
+  verified datasets found for the topic, to prefer if they fit: otherwise the model names a dataset from memory
+  (German Credit for a credit-card fraud topic). The search (the engineer's `find_datasets`) starts from the dataset
+  names the model gives for the topic (`suggest_dataset_names`, shared with the engineer), because the topic's words
+  alone found a synthetic time series for an intrusion topic. Recorded in `execution_results`:
+  `ideation_dataset_search_names`, `ideation_dataset_candidates`.
 - `data`: `hypotheses`, `rationale`, `selected_hypothesis`, `hypothesis_form` (how the final text was obtained).
 
 Skipped when the run is started with a hypothesis.

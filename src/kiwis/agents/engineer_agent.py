@@ -229,26 +229,9 @@ split, print the metrics, the SEED_RESULTS lines and the RESULTS_JSON line (no f
                       "{\"datasets\": [\"name\", ...]} (at most 5).")
 
     async def _suggest_dataset_names(self, context: AgentContext, plan: dict) -> list[str]:
-        """Names of well-known public datasets for the hypothesis. Models know benchmark names well even when they
-        invent URLs; the names are only search terms, every hit is verified. [] without a model or on failure."""
-        if not self._llm:
-            return []
-        from ..models.base import ChatMessage, ModelConfig
-        from .parsing import chat_json
         planned = [d.get("name") if isinstance(d, dict) else str(d) for d in (plan.get("datasets") or [])][:3]
-        user = (f"Research topic: {context.research_topic}\nHypothesis: {context.hypothesis}\n"
-                f"Datasets mentioned in the plan: {json.dumps(planned)}")
-        config = self._model_config or ModelConfig(model_name=DEFAULT_MODEL, temperature=0.2)
-        msgs = [ChatMessage(role="system", content=self.SUGGEST_PROMPT), ChatMessage(role="user", content=user)]
-        try:
-            _, data = await chat_json(self._llm, msgs, config, required=("datasets",))
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("dataset name suggestion failed: %s", exc)
-            return []
-        names = (data or {}).get("datasets")
-        if not isinstance(names, list):
-            return []
-        return [n.strip() for n in names if isinstance(n, str) and 1 < len(n.strip()) <= 60 and "://" not in n][:5]
+        return await suggest_dataset_names(self._llm, self._model_config, context.research_topic or "",
+                                           context.hypothesis or "", planned)
 
     def _store_result(self, results: dict, result) -> None:
         ok = result.status.name == "SUCCESS"
@@ -558,6 +541,34 @@ def implausible_metrics(metrics: dict) -> list[str]:
             issues.append(f"{name} = 1.0 exactly: check that the target and every column derived from it (e.g. "
                           "'attack_type' next to 'target', 'label', 'class') are dropped from the features.")
     return issues
+
+
+async def suggest_dataset_names(llm, model_config, topic: str, hypothesis: str = "", planned=()) -> list[str]:
+    """Names of well-known public datasets for the topic (and hypothesis, if any). Models know benchmark names well
+    even when they invent URLs; the names are only search terms, every hit is verified. [] without a model or on
+    failure. Used by the engineer and, before any hypothesis exists, by the ideation agent."""
+    if not llm:
+        return []
+    from dataclasses import replace
+    from ..models.base import ChatMessage, ModelConfig
+    from .parsing import chat_json
+    user = f"Research topic: {topic}"
+    if hypothesis:
+        user += f"\nHypothesis: {hypothesis}"
+    if planned:
+        user += f"\nDatasets mentioned in the plan: {json.dumps(list(planned))}"
+    config = replace(model_config, temperature=min(model_config.temperature, 0.2)) if model_config \
+        else ModelConfig(model_name=DEFAULT_MODEL, temperature=0.2)
+    msgs = [ChatMessage(role="system", content=EngineerAgent.SUGGEST_PROMPT), ChatMessage(role="user", content=user)]
+    try:
+        _, data = await chat_json(llm, msgs, config, required=("datasets",))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("dataset name suggestion failed: %s", exc)
+        return []
+    names = (data or {}).get("datasets")
+    if not isinstance(names, list):
+        return []
+    return [n.strip() for n in names if isinstance(n, str) and 1 < len(n.strip()) <= 60 and "://" not in n][:5]
 
 
 def timeout_hint(stdout: str) -> str:

@@ -154,10 +154,16 @@ Identify research gaps and propose hypotheses. Generate 3-5 novel hypotheses."""
         (credit risk) for a credit-card fraud topic although OpenML has the fraud data."""
         if not self._dataset_finder:
             return ""
+        from .engineer_agent import suggest_dataset_names
+        topic = context.research_topic or ""
+        # the topic alone finds whatever shares its words ("anomaly detection" -> a synthetic time series for an
+        # intrusion topic); the names a model knows for the task (KDDCup99, NSL-KDD) are searched first
+        names = await suggest_dataset_names(self._llm, self._model_config, topic)
         try:
-            candidates = await self._dataset_finder({}, context.research_topic or "", "")
+            candidates = await self._dataset_finder({}, topic, "", names=names)
         except Exception:  # noqa: BLE001 - optional: ideation works without it
             return ""
+        context.execution_results["ideation_dataset_search_names"] = names
         context.execution_results["ideation_dataset_candidates"] = [c.name for c in candidates]
         return "\n".join(f"- {c.name}" + (f": target column {c.target}" if c.target else "")
                          + (f", {c.rows} rows" if c.rows else "") for c in candidates)
