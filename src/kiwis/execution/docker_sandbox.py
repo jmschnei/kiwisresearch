@@ -141,13 +141,23 @@ WORKDIR /workspace
                 _, out, err = await self._docker("start", "-a", name, timeout=timeout)
             except asyncio.TimeoutError:
                 await self._docker("kill", name, timeout=30)
-                return ExecutionResult(ExecutionStatus.TIMEOUT, stderr=f"Execution timed out after {timeout}s",
+                # what the script printed before it was stopped: without it a fix cannot tell a slow download
+                # (nothing printed) from slow training (the data loaded, then nothing)
+                try:
+                    _, out, err = await self._docker("logs", name, timeout=30)
+                except Exception:  # noqa: BLE001
+                    out, err = b"", b""
+                # ... and the files it wrote: a partial download (data/*.part) resumes in the next attempt instead of
+                # starting from zero (a 144 MB file restarted on each of four attempts and never arrived)
+                await self._copy_back(name, workdir)
+                stderr = (err.decode(errors="replace") + f"\nExecution timed out after {timeout}s").lstrip("\n")
+                return ExecutionResult(ExecutionStatus.TIMEOUT, stdout=out.decode(errors="replace"), stderr=stderr,
                                        execution_time_seconds=elapsed())
 
             _, info, _ = await self._docker("inspect", "-f", "{{.State.ExitCode}} {{.State.OOMKilled}}", name, timeout=30)
             code_text, _, oom_text = info.decode().strip().partition(" ")
             exit_code = int(code_text) if code_text.lstrip("-").isdigit() else 1
-            await self._docker("cp", f"{name}:/workspace/.", workdir, timeout=120)  # results back to the host
+            await self._copy_back(name, workdir)  # results back to the host
 
             stderr = err.decode(errors="replace")
             if oom_text == "true":
@@ -167,6 +177,22 @@ WORKDIR /workspace
                 await self._docker("rm", "-f", name, timeout=30)
             except Exception:
                 pass
+
+    async def _copy_back(self, name: str, workdir: str) -> None:
+        """Make ``workdir`` the container's /workspace. Copied into a fresh directory that then replaces ``workdir``:
+        ``docker cp`` onto ``workdir`` would keep files the script deleted, e.g. the 120 MB .part of a finished
+        download, copied into every later container. ``workdir`` is left as it was if the copy fails."""
+        fresh = workdir.rstrip(os.sep) + ".new"
+        shutil.rmtree(fresh, ignore_errors=True)
+        try:
+            rc, _, _ = await self._docker("cp", f"{name}:/workspace/.", fresh, timeout=300)
+        except Exception:  # noqa: BLE001
+            rc = 1
+        if rc != 0 or not os.path.isdir(fresh):
+            shutil.rmtree(fresh, ignore_errors=True)
+            return
+        shutil.rmtree(workdir, ignore_errors=True)
+        os.replace(fresh, workdir)
 
     # ------------------------------------------------------------------ CodeSandbox API
     async def execute_python(

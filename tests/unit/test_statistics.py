@@ -146,7 +146,7 @@ def test_prompts_state_the_sandbox_limits():
     from kiwis.agents.engineer_agent import EngineerAgent
     from kiwis.agents.ideation_agent import IdeationAgent
     online = EngineerAgent(sandbox=type("N", (), {"network_enabled": True})()).system_prompt()
-    assert "do NOT use\n    sklearn.datasets.fetch_openml" in online and "HistGradientBoosting" in online
+    assert "do NOT use sklearn.datasets.fetch_openml" in online and "HistGradientBoosting" in online
     assert "no PyTorch" in IdeationAgent.SYSTEM_PROMPT and "HistGradientBoosting instead of XGBoost" in IdeationAgent.SYSTEM_PROMPT
 
 

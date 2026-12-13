@@ -4,9 +4,9 @@ Models asked to "download the real data" invent OpenML names and URLs. This modu
 (no API keys) and returns only candidates verified just now, with their real column names and a load snippet:
 
 * OpenML: the list of active datasets (one request, cached per process) filtered by name; verified with the
-  dataset's feature list and the first bytes of its CSV export, which the sandbox loads with ``pandas.read_csv``.
+  dataset's feature list and the first bytes of its ARFF file, which scripts load with ``read_openml``.
 * Hugging Face Hub: dataset search restricted to CSV datasets (the sandbox has pandas but no pyarrow); verified by
-  downloading the first bytes of the file and reading its header.
+  downloading the first bytes of the file and reading its header. Scripts download it with ``fetch``.
 
 Everything is best effort: a network error just yields fewer (or no) candidates.
 """
@@ -25,12 +25,64 @@ logger = logging.getLogger(__name__)
 
 OPENML_LIST = "https://www.openml.org/api/v1/json/data/list/status/active/limit/10000"
 OPENML_FEATURES = "https://www.openml.org/api/v1/json/data/features/{did}"
-OPENML_CSV = "https://www.openml.org/data/get_csv/{file_id}"
+OPENML_ARFF = "https://www.openml.org/data/v1/download/{file_id}"
+# OpenML's CSV export (data/get_csv/<file id>) answers 404 since late 2026, the Parquet copy needs pyarrow (not in the
+# sandbox) and sklearn's fetch_openml ARFF parser breaks with the sandbox's pandas: scripts read the ARFF file with
+# this helper, which the engineer prompt shows and every OpenML candidate's loading code calls.
+DATA_LOADER = '''import http.client, io, json, os, re, time, urllib.error, urllib.parse, urllib.request
+import pandas as pd
+
+def fetch(url, name=None):
+    """Local path of the file at <url>, downloaded once into ./data/. Downloads are slow here: an interrupted download
+    (dropped connection, or this script stopped by the time limit) is kept in a .part file and the next call, even
+    in the next run, resumes it where it stopped."""
+    path = os.path.join("data", name or re.sub(r"[^\\w.-]", "_", urllib.parse.urlparse(url).path.strip("/"))[-120:])
+    if os.path.exists(path):
+        return path
+    os.makedirs("data", exist_ok=True)
+    part = path + ".part"
+    for _ in range(5):
+        done = os.path.getsize(part) if os.path.exists(part) else 0
+        print(f"downloading {url} from {done >> 20} MB...", flush=True)
+        try:
+            req = urllib.request.Request(url, headers={"Range": f"bytes={done}-"})
+            with urllib.request.urlopen(req, timeout=60) as resp, open(part, "ab" if resp.status == 206 else "wb") as f:
+                size = resp.headers.get("Content-Length")
+                total = f.tell() + int(size) if size else None
+                while chunk := resp.read(1 << 20):
+                    f.write(chunk)
+            if total and os.path.getsize(part) < total:
+                continue  # the connection closed early without an error (read(n) just returns b""): resume
+            break
+        except urllib.error.HTTPError as e:
+            if e.code == 416:  # nothing left to download
+                break
+            if e.code not in (429, 500, 502, 503, 504):
+                raise
+            time.sleep(10)  # too many requests or a busy server: wait and retry
+        except (http.client.IncompleteRead, OSError):
+            continue
+    else:
+        raise RuntimeError(f"{url}: download interrupted 5 times; run again to resume it")
+    os.replace(part, path)  # no half-written file under the final name
+    return path
+
+def read_openml(data_id):
+    """OpenML dataset <data_id> (the id in https://www.openml.org/d/<data_id>) as a DataFrame."""
+    meta = fetch(f"https://www.openml.org/api/v1/json/data/{data_id}", f"openml_{data_id}.json")
+    arff_url = json.load(open(meta))["data_set_description"]["url"]
+    text = open(fetch(arff_url, f"openml_{data_id}.arff"), encoding="utf-8", errors="replace").read()
+    head, body = re.split(r"(?im)^[ \\t]*@data[ \\t]*$", text, maxsplit=1)
+    names = [next(g for g in m.groups() if g is not None) for m in
+             re.finditer(r"(?im)^[ \\t]*@attribute[ \\t]+(?:'([^']*)'|\\"([^\\"]*)\\"|(\\S+))", head)]
+    return pd.read_csv(io.StringIO(body), header=None, names=names, na_values=["?"], quotechar="'",
+                       skipinitialspace=True, comment="%")'''
+OPENML_LOADER = DATA_LOADER  # earlier name
 HF_SEARCH = "https://huggingface.co/api/datasets?search={query}&filter=format:csv&limit=5"
 HF_INFO = "https://huggingface.co/api/datasets/{id}?blobs=true"  # blobs: file sizes
 HF_FILE = "https://huggingface.co/datasets/{id}/resolve/main/{path}"
 
-MAX_INSTANCES = 200_000  # CPU sandbox with a time limit of a few minutes
+MAX_INSTANCES = 1_000_000  # scripts subsample after loading; KDDCup99 (494 021 rows) and creditcard (284 807) fit
 MAX_COLUMNS_SHOWN = 30
 _STOPWORDS = {
     "a", "an", "the", "of", "for", "in", "on", "with", "and", "or", "to", "via", "using", "from", "by", "is", "are",
@@ -117,6 +169,48 @@ def _openml_match(name: str, term: str) -> int:
     return 0
 
 
+# words in a dataset name that do not change what the data is about
+_GENERIC_NAME_WORDS = {
+    "subset", "full", "small", "mini", "tiny", "large", "clean", "cleaned", "processed", "preprocessed", "original",
+    "raw", "train", "training", "test", "data", "dataset", "datasets", "csv", "binary", "multiclass", "balanced",
+    "imbalanced", "sample", "sampled", "version", "final", "main", "all", "split", "public", "benchmark", "analysis",
+    "detection", "classification", "prediction", "regression", "moleculenet", "uci", "openml", "kaggle",
+}
+
+
+def context_tokens(*texts) -> set[str]:
+    """Lower-case words of the topic, hypothesis and dataset names, for ``fits_context``."""
+    out: set[str] = set()
+    for text in texts:
+        if isinstance(text, (list, tuple)):
+            out |= context_tokens(*text)
+        elif isinstance(text, dict):
+            out |= context_tokens(text.get("name", ""))
+        elif text:
+            out.update(_tokens(str(text)))
+    return out
+
+
+def fits_context(name: str, term: str, context: set[str]) -> bool:
+    """Whether a dataset found by a partial name match is about the experiment: every word of its name that the search
+    term does not explain is a number, a generic word ("subset", "full") or a word of the topic/hypothesis/dataset
+    names. Real runs: "KDD-CUP" found KDDCup09_appetency (a churn-marketing table) for intrusion detection, "imdb" found
+    IMDB.drama (movie genres) for sentiment, "MNIST" found MindBigData2022_MNIST (EEG signals) for digit images."""
+    t = re.sub(r"[^a-z0-9]", "", term.lower())
+
+    def known(word: str) -> bool:
+        return (not word or word.isdigit() or len(word) <= 2 or word in _GENERIC_NAME_WORDS
+                or any(c == word or (len(word) >= 5 and len(c) >= 5 and c[:5] == word[:5]) for c in context))
+
+    for tok in _tokens(name):
+        if t and tok in t:
+            continue
+        rest = tok.replace(t, " ").split() if t and t in tok else [tok]
+        if not all(known(r) for r in rest):
+            return False
+    return True
+
+
 def _quality(entry: dict, key: str) -> Optional[int]:
     for q in entry.get("quality") or []:
         if q.get("name") == key:
@@ -127,9 +221,11 @@ def _quality(entry: dict, key: str) -> Optional[int]:
     return None
 
 
-def openml_matches(catalogue: list[dict], terms: list[str], limit: int = 3) -> list[dict]:
+def openml_matches(catalogue: list[dict], terms: list[str], limit: int = 3,
+                   context: Optional[set[str]] = None) -> list[dict]:
     """Catalogue entries whose name matches a term; generated variants (BNG(...)) and huge datasets are skipped, and
-    of several versions of a name the first is kept."""
+    of several versions of a name the first is kept. With ``context`` (see ``context_tokens``) a partial match must
+    also fit the experiment (``fits_context``)."""
     best: dict[str, tuple[tuple, dict, str]] = {}  # name -> (rank, entry, term); lower rank is better
     for order, term in enumerate(terms):
         for entry in catalogue:
@@ -137,7 +233,7 @@ def openml_matches(catalogue: list[dict], terms: list[str], limit: int = 3) -> l
             if name.startswith("BNG(") or (_quality(entry, "NumberOfInstances") or 0) > MAX_INSTANCES:
                 continue
             score = _openml_match(name, term)
-            if not score:
+            if not score or (score == 1 and context is not None and not fits_context(name, term, context)):
                 continue
             rank = (-score, order, entry.get("version", 1))
             if name.lower() not in best or rank < best[name.lower()][0]:
@@ -153,6 +249,20 @@ def openml_matches(catalogue: list[dict], terms: list[str], limit: int = 3) -> l
             families.add(family)
         ranked.append((entry, term))
     return [dict(entry, _matched=term) for entry, term in ranked[:limit]]
+
+
+def arff_columns(sample: bytes) -> list[str]:
+    """Attribute names from the first bytes of an ARFF file, as ``read_openml`` names the columns. [] when the header
+    is cut before ``@data`` or the data are sparse (``{index value, ...}`` rows, which ``read_openml`` cannot read)."""
+    text = sample.decode("utf-8", errors="replace")
+    parts = re.split(r"(?im)^[ \t]*@data[ \t]*$", text, maxsplit=1)
+    if len(parts) < 2:
+        return []
+    rows = [line.strip() for line in parts[1].splitlines() if line.strip() and not line.strip().startswith("%")]
+    if rows and rows[0].startswith("{"):
+        return []
+    return [next(g for g in m.groups() if g is not None) for m in
+            re.finditer(r"(?im)^[ \t]*@attribute[ \t]+(?:'([^']*)'|\"([^\"]*)\"|(\S+))", parts[0])]
 
 
 def csv_header(sample: bytes, path: str) -> list[str]:
@@ -201,7 +311,11 @@ def csv_sample(sample: bytes, path: str) -> tuple[list[str], list[str]]:
     return columns, numeric
 
 
-MAX_FILE_BYTES = 200 * 1024 * 1024
+# Downloads from the sandbox measured 0.25-0.4 MB/s (Hugging Face and OpenML alike). Scripts download with ``fetch``,
+# which resumes an interrupted download in the next attempt, so a file that needs more than one attempt's time limit
+# still arrives: 160 MB (the 150 MB Kaggle creditcard.csv) takes two or three attempts. Larger files are skipped.
+MAX_FILE_BYTES = 160 * 1024 * 1024
+SLOW_FILE_BYTES = 60 * 1024 * 1024  # more than one attempt to download: the candidate says so
 
 
 def _hf_files(info: dict) -> list[tuple[str, Optional[int]]]:
@@ -261,10 +375,12 @@ class DatasetFinder:
         searched: in practice they only matched unrelated datasets ("graph" -> scene graphs), which misled the
         engineer more than no candidate at all."""
         primary, _ = search_tiers(plan, topic, hypothesis, names)
-        return await self._search(primary) if primary else []
+        context = context_tokens(topic, hypothesis, list(names or []), list((plan or {}).get("datasets") or []))
+        return await self._search(primary, context) if primary else []
 
-    async def _search(self, terms: list[str]) -> list[DatasetCandidate]:
-        results = await asyncio.gather(self._openml(terms), self._huggingface(terms), return_exceptions=True)
+    async def _search(self, terms: list[str], context: Optional[set[str]] = None) -> list[DatasetCandidate]:
+        results = await asyncio.gather(self._openml(terms, context), self._huggingface(terms, context),
+                                       return_exceptions=True)
         found: list[DatasetCandidate] = []
         for r in results:
             if isinstance(r, Exception):
@@ -276,47 +392,52 @@ class DatasetFinder:
         found.sort(key=lambda c: order.get(c.matched, len(order)))
         return found[: self._max]
 
-    async def _openml(self, terms: list[str]) -> list[DatasetCandidate]:
-        return await self._verify_openml(openml_matches(await self._openml_catalogue(), terms))
+    async def _openml(self, terms: list[str], context: Optional[set[str]] = None) -> list[DatasetCandidate]:
+        return await self._verify_openml(openml_matches(await self._openml_catalogue(), terms, context=context))
 
     async def _openml_catalogue(self) -> list[dict]:
         """All active OpenML datasets (~5 MB, one request); cached per process except with an injected fetcher."""
         global _openml_catalogue
         if _openml_catalogue is not None and self._get_override is None:
             return _openml_catalogue
-        catalogue = ((await self._json(OPENML_LIST)).get("data") or {}).get("dataset") or []
+        try:
+            listing = await self._json(OPENML_LIST)
+        except Exception as exc:  # noqa: BLE001 - one retry: a transient failure here loses every OpenML candidate
+            logger.info("OpenML catalogue failed (%s), retrying", exc)
+            await asyncio.sleep(2)
+            listing = await self._json(OPENML_LIST)
+        catalogue = (listing.get("data") or {}).get("dataset") or []
         if self._get_override is None:
             _openml_catalogue = catalogue
         return catalogue
 
     async def _verify_openml(self, entries: list[dict]) -> list[DatasetCandidate]:
-        """Loaded as OpenML's CSV export with pandas: ``fetch_openml`` parses ARFF and breaks with some pandas versions
-        (sklearn 1.9 + pandas 3 in the sandbox image: TypeError in strip_single_quotes), which silently sent every
-        script to its synthetic fallback. Verified by reading the first bytes of that same CSV."""
+        """Loaded from the ARFF file with ``read_openml`` (see ``DATA_LOADER``); verified by reading the header of
+        that same file (first bytes only)."""
         out = []
         for e in entries:
             did, file_id = e.get("did"), e.get("file_id")
             if not file_id:
                 continue
-            csv_url = OPENML_CSV.format(file_id=file_id)
             try:
                 feats = (await self._json(OPENML_FEATURES.format(did=did))).get("data_features", {}).get("feature", [])
-                columns, _ = csv_sample(await self._get(csv_url, max_bytes=65536), "data.csv")
+                columns = arff_columns(await self._get(OPENML_ARFF.format(file_id=file_id), max_bytes=262144))
             except Exception as exc:  # noqa: BLE001 - unverifiable -> skipped
                 logger.info("OpenML %s not verified: %s", did, exc)
                 continue
             target = next((f.get("name", "") for f in feats if f.get("is_target") == "true"), "")
             if not columns:
                 continue
+            rows = _quality(e, "NumberOfInstances")
             out.append(DatasetCandidate(
                 source="openml", name=f"{e.get('name')} (OpenML id {did}, version {e.get('version', 1)})",
-                load=(f'import pandas as pd\n'
-                      f'df = pd.read_csv("{csv_url}", na_values=["?"])  # missing values are "?"'),
-                columns=columns, rows=_quality(e, "NumberOfInstances"), target=target,
+                load=f"df = read_openml({did})  # read_openml: the helper in the instructions (copy it into the script)",
+                note=f"{rows} rows: subsample after loading" if rows and rows > 50_000 else "",
+                columns=columns, rows=rows, target=target,
                 url=f"https://www.openml.org/d/{did}", matched=e.get("_matched", "")))
         return out
 
-    async def _huggingface(self, terms: list[str]) -> list[DatasetCandidate]:
+    async def _huggingface(self, terms: list[str], context: Optional[set[str]] = None) -> list[DatasetCandidate]:
         import urllib.parse
 
         out, seen = [], set()
@@ -333,6 +454,9 @@ class DatasetFinder:
                 # the Hub search also matches the author ("davis" -> Davis/Swahili-tweet-sentiment): the term must be
                 # in the dataset's own name
                 if re.sub(r"[^a-z0-9]", "", term.lower()) not in re.sub(r"[^a-z0-9]", "", ds_id.split("/")[-1].lower()):
+                    continue
+                # ... and be about the experiment: "credit card" also finds credit-card-clients (payment defaults)
+                if context is not None and not fits_context(ds_id.split("/")[-1], term, context):
                     continue
                 seen.add(ds_id)
                 candidate = await self._verify_hf(ds_id, term)
@@ -359,12 +483,14 @@ class DatasetFinder:
             return None
         sep = ', sep="\\t"' if path.lower().endswith(".tsv") else ""
         notes = [f"file size: {_size(size)}" if isinstance(size, int) else ""]
+        if isinstance(size, int) and size > SLOW_FILE_BYTES:
+            notes.append(f"the download takes about {round(size / 0.3e6 / 60)} min, more than one attempt: fetch resumes it")
         license_ = (info.get("cardData") or {}).get("license")
         notes.append(f"license: {license_}" if license_ and license_ != "unknown" else "")
         notes.append("other files: " + ", ".join(f for f, _ in files[1:4]) if len(files) > 1 else "")
         note = "; ".join(n for n in notes if n)
         return DatasetCandidate(source="huggingface", name=f"{ds_id} ({path})",
-                                load=f'import pandas as pd\ndf = pd.read_csv("{url}"{sep})',
+                                load=f'df = pd.read_csv(fetch("{url}"){sep})  # fetch: the helper in the instructions',
                                 columns=columns, url=url, note=note, matched=term)
 
 

@@ -7,7 +7,7 @@ Package `kiwis.execution`: where the generated experiment code runs, and how rea
 ## Interface — `execution/sandbox.py`
 
 ### `ExecutionStatus(str, Enum)`
-`SUCCESS`, `FAILED`, `TIMEOUT`, `ERROR`.
+`SUCCESS`, `FAILED`, `TIMEOUT`, `ERROR`. A `TIMEOUT` result keeps what the script printed before it was stopped, and the files it wrote stay in the working directory (a partial download resumes in the next attempt).
 
 ### `ExecutionResult` (dataclass)
 
@@ -60,6 +60,8 @@ DockerSandbox(base_dir=None, timeout=600, memory_mb=4096, network=False,
 - Talks to Docker through the `docker` CLI (no Python SDK) and **never bind-mounts host paths**: the work directory
   is copied in and out with `docker create` / `docker cp` / `docker start -a`. This works the same with Docker
   Desktop, Colima, remote daemons and when the API itself runs in a container.
+- After the run, also after a timeout, the container's `/workspace` replaces the work directory (copied into a fresh
+  directory first, so files the script deleted, such as the `.part` of a finished download, do not come back).
 - Each run gets a throw-away container: network `none` (or `bridge` when `network=True`), memory limit
   (`--memory` = `--memory-swap`), 1 CPU, `--pids-limit 512`, all capabilities dropped, `no-new-privileges`. It is
   removed afterwards, also on timeout or error.
@@ -89,19 +91,42 @@ Models asked to "download the real data" invent dataset names and URLs. Before t
 searches two open catalogues (no API keys) and returns only candidates **verified just now**, with their real column
 names and a snippet that loads them into a DataFrame `df`:
 
-- **OpenML**: the list of active datasets (one request, cached per process) filtered by name, at most 200 000 rows;
-  verified with the feature list and the first bytes of the CSV export (`https://www.openml.org/data/get_csv/<id>`).
+- **OpenML**: the list of active datasets (one request, cached per process) filtered by name, at most 1 000 000 rows
+  (scripts subsample after loading; candidates over 50 000 rows say so); verified with the feature list and the
+  header of the ARFF file (`https://www.openml.org/data/v1/download/<file id>`). Scripts read it with
+  `read_openml(data_id)`: the CSV export `data/get_csv` no longer exists, the Parquet copy needs pyarrow and
+  `fetch_openml`'s ARFF parser fails with the sandbox's pandas. Sparse ARFF datasets are skipped.
 - **Hugging Face Hub**: dataset search restricted to CSV files (the sandbox has pandas but no pyarrow), at most
-  200 MB; verified by downloading the first bytes and reading the header (header-less files are detected).
+  160 MB; files over 60 MB carry a note that the download takes more than one attempt. Verified by downloading the
+  first bytes and reading the header (header-less files are detected). Loading code: `pd.read_csv(fetch(url))`.
+
+**Download helpers** (`DATA_LOADER`, shown in the engineer prompt; scripts copy it). Downloads from the sandbox
+measured 0.25–0.4 MB/s, so a large file does not arrive within one 300 s attempt, and `pd.read_csv(url)` starts from
+zero every time:
+
+- `fetch(url, name=None)` returns the local path of the file, downloaded once into `./data/` (named after the URL
+  path unless `name` is given). The download goes to `<path>.part`, which stays in the workspace between attempts: a
+  dropped connection, or an attempt killed by the time limit, resumes with a `Range` request where it stopped (both
+  OpenML and the Hub answer 206). A connection that closes early without an error (`read(n)` just returns no more
+  bytes) is caught by comparing the file with its `Content-Length`. It waits 10 s and retries on 429 (OpenML rate-limits concurrent runs) and 5xx, up
+  to 5 tries, and prints `downloading <url> from <n> MB...`.
+- `read_openml(data_id)` fetches the dataset description (for the ARFF URL) and the ARFF file, and parses it into a
+  DataFrame named after the `@attribute` lines.
 
 Search terms are, in order, the dataset names suggested by the engineer's model, the datasets of the plan, then words
-from the topic and hypothesis. Everything is best effort: a network error just yields fewer (or no) candidates.
+from the topic and hypothesis. A dataset found by a **partial** name match must also fit the experiment
+(`fits_context`): every word of its name that the search term does not explain has to be a number, a generic word
+(`subset`, `full`, `processed` …) or a word of the topic, hypothesis or dataset names — "KDD-CUP" no longer brings
+`KDDCup09_appetency` (a marketing table) to an intrusion-detection experiment. Everything is best effort: a network
+error just yields fewer (or no) candidates (the OpenML catalogue request is retried once).
 
 | Name | Description |
 |------|-------------|
 | `DatasetCandidate` | `source` (`openml` / `huggingface`), `name`, `load` (Python code), `columns`, `rows`, `target`, `url`, `note`, `matched` (the search term that found it) |
 | `find_datasets(plan, topic, hypothesis, names=())` | Default finder used by the engineer (`DatasetFinder()(...)`) |
 | `search_terms(...)`, `search_tiers(...)` | The search terms |
+| `context_tokens(*texts)`, `fits_context(name, term, context)` | The relevance check for partial name matches |
+| `DATA_LOADER` (alias `OPENML_LOADER`), `arff_columns(sample)` | The `fetch` / `read_openml` helpers scripts copy; the column names from an ARFF header |
 | `format_candidates(candidates)` | The "VERIFIED DATASETS" block of the engineer's prompt |
 | `label_columns(columns)` | Columns that look like the label (`label`, `target`, `class`, `attack`, `fraud`, …) |
 

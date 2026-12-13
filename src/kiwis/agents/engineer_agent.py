@@ -65,14 +65,18 @@ nothing else."""
     ONLINE = """- Internet access is available: use REAL public data. If the request lists VERIFIED DATASETS, use one of them with
   its exact loading code and column names. Otherwise get the dataset named in the plan (or the closest public
   equivalent), preferring sources you can address by name over guessed URLs:
-  * OpenML: pandas.read_csv("https://www.openml.org/data/get_csv/<file id>", na_values=["?"]) (do NOT use
-    sklearn.datasets.fetch_openml: its ARFF parser fails in this sandbox)
-  * direct files from stable hosts, read with pandas.read_csv(url): MoleculeNet/DeepChem CSVs under
+  * OpenML: call read_openml(<dataset id>) (the id in www.openml.org/d/<id>, e.g. 554 = mnist_784) from the helpers
+    below (do NOT use sklearn.datasets.fetch_openml: its ARFF parser fails in this sandbox; the old data/get_csv URL
+    no longer exists).
+  * direct files from stable hosts: MoleculeNet/DeepChem CSVs under
     https://deepchemdata.s3-us-west-1.amazonaws.com/datasets/ (e.g. delaney-processed.csv, SAMPL.csv, lipo.csv,
     BBBP.csv, tox21.csv.gz), UCI files under https://archive.ics.uci.edu/, raw GitHub files of well-known repos.
+  Downloads are slow here (about 0.3 MB/s): copy these helpers into the script and download every file with
+  fetch(url), e.g. pd.read_csv(fetch(url)). fetch keeps the file under ./data/ and resumes an interrupted download in
+  the next run, so a large file arrives over several attempts; pd.read_csv(url) starts again from zero every time.
+{data_loader}
   URLs in the plan may be wrong: do not trust them blindly. Never use APIs that need keys or logins.
-- Download with pandas.read_csv(url) or urllib.request (the `requests` package is NOT installed); save downloads
-  under ./data/ and reuse them if they are already there; use a timeout (60 s) for every request.
+- Download with fetch(url) (the `requests` package is NOT installed).
 - Right after loading, print the shape and `list(df.columns)`. Never guess column names: pick them from the printed
   columns (match by substring, e.g. the column whose name contains "measured" or "solubility"), or use the numeric
   columns directly.
@@ -104,7 +108,9 @@ nothing else."""
         return bool(getattr(self._sandbox, "network_enabled", False))
 
     def system_prompt(self) -> str:
-        return self.SYSTEM_PROMPT.replace("{environment}", self.ONLINE if self.network else self.OFFLINE)
+        from ..execution.dataset_discovery import DATA_LOADER
+        online = self.ONLINE.replace("{data_loader}", f"```python\n{DATA_LOADER}\n```")
+        return self.SYSTEM_PROMPT.replace("{environment}", online if self.network else self.OFFLINE)
 
     async def _ask(self, prompt: str) -> str:
         from ..models.base import ChatMessage, ModelConfig
@@ -216,31 +222,16 @@ split, print the metrics, the SEED_RESULTS lines and the RESULTS_JSON line (no f
         return format_candidates(candidates)
 
     SUGGEST_PROMPT = ("You name public benchmark datasets. Give the short, exact names under which well-known public "
-                      "datasets suitable for the experiment are published (as on OpenML, Hugging Face, MoleculeNet, UCI, "
-                      "Kaggle), most suitable first, e.g. \"ESOL\", \"FreeSolv\", \"adult\", \"credit-g\". Names only: no "
-                      "URLs, no descriptions. Reply with ONLY {\"datasets\": [\"name\", ...]} (at most 5).")
+                      "datasets of EXACTLY the research topic's task are published (as on OpenML, Hugging Face, "
+                      "MoleculeNet, UCI, Kaggle), most suitable first, e.g. \"ESOL\", \"FreeSolv\" for solubility. The "
+                      "data must carry the labels of that task (fraud / not fraud for fraud detection, not credit risk "
+                      "or loan default). Names only: no URLs, no descriptions. Reply with ONLY "
+                      "{\"datasets\": [\"name\", ...]} (at most 5).")
 
     async def _suggest_dataset_names(self, context: AgentContext, plan: dict) -> list[str]:
-        """Names of well-known public datasets for the hypothesis. Models know benchmark names well even when they
-        invent URLs; the names are only search terms, every hit is verified. [] without a model or on failure."""
-        if not self._llm:
-            return []
-        from ..models.base import ChatMessage, ModelConfig
-        from .parsing import chat_json
         planned = [d.get("name") if isinstance(d, dict) else str(d) for d in (plan.get("datasets") or [])][:3]
-        user = (f"Research topic: {context.research_topic}\nHypothesis: {context.hypothesis}\n"
-                f"Datasets mentioned in the plan: {json.dumps(planned)}")
-        config = self._model_config or ModelConfig(model_name=DEFAULT_MODEL, temperature=0.2)
-        msgs = [ChatMessage(role="system", content=self.SUGGEST_PROMPT), ChatMessage(role="user", content=user)]
-        try:
-            _, data = await chat_json(self._llm, msgs, config, required=("datasets",))
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("dataset name suggestion failed: %s", exc)
-            return []
-        names = (data or {}).get("datasets")
-        if not isinstance(names, list):
-            return []
-        return [n.strip() for n in names if isinstance(n, str) and 1 < len(n.strip()) <= 60 and "://" not in n][:5]
+        return await suggest_dataset_names(self._llm, self._model_config, context.research_topic or "",
+                                           context.hypothesis or "", planned)
 
     def _store_result(self, results: dict, result) -> None:
         ok = result.status.name == "SUCCESS"
@@ -390,7 +381,7 @@ split, print the metrics, the SEED_RESULTS lines and the RESULTS_JSON line (no f
         self._bug_count += 1
         error = problem or result.stderr or result.error_traceback or f"Execution status: {result.status.name}"
         if result.status.name == "TIMEOUT":
-            error += "\nThe script exceeded the time limit: use less data, fewer epochs and smaller models."
+            error += "\n" + timeout_hint(result.stdout)
         hints = error_hints(error)
         if hints:
             error += "\nHow to fix this kind of error:\n" + "\n".join(f"- {h}" for h in hints)
@@ -518,6 +509,16 @@ _ERROR_HINTS = [
                 r"minimum number of groups for any class", re.IGNORECASE),
      "Some classes are too rare for a stratified split: make the task binary when the hypothesis allows it (e.g. "
      "normal vs. attack), or merge classes with fewer than 10 rows into 'other' / drop them, before splitting."),
+    (re.compile(r"Input (?:X |y )?contains NaN|Input contains NaN|estimators that handle NaN", re.IGNORECASE),
+     "The data has missing values (OpenML marks them '?', read as NaN). Impute INSIDE the model pipeline so every "
+     "column is covered, including the ones created by encoding: numeric columns SimpleImputer(strategy='median'), "
+     "string columns SimpleImputer(strategy='most_frequent') before the encoder, in a ColumnTransformer; drop rows "
+     "whose TARGET is missing (`df = df.dropna(subset=[target])`). Do not impute only some columns."),
+    (re.compile(r"Found array with 0 sample\(s\)|Not enough .{0,40}samples", re.IGNORECASE),
+     "A filter on the data kept no rows, usually a comparison with a label value that does not occur exactly: print "
+     "`df[target].value_counts()` and compare with the printed values (KDDCup99 writes 'normal.' with a trailing dot; "
+     "labels may differ in case or spaces: compare `df[target].astype(str).str.strip().str.rstrip('.').str.lower()`). "
+     "Never skip a method of the hypothesis because its data is empty."),
     (re.compile(r"ModuleNotFoundError: No module named", re.IGNORECASE),
      "That package is not installed and cannot be installed: use numpy/pandas/scipy/scikit-learn instead."),
 ]
@@ -547,6 +548,56 @@ def implausible_metrics(metrics: dict) -> list[str]:
     return issues
 
 
+async def suggest_dataset_names(llm, model_config, topic: str, hypothesis: str = "", planned=()) -> list[str]:
+    """Names of well-known public datasets for the topic (and hypothesis, if any). Models know benchmark names well
+    even when they invent URLs; the names are only search terms, every hit is verified. [] without a model or on
+    failure. Used by the engineer and, before any hypothesis exists, by the ideation agent."""
+    if not llm:
+        return []
+    from dataclasses import replace
+    from ..models.base import ChatMessage, ModelConfig
+    from .parsing import chat_json
+    user = f"Research topic: {topic}"
+    if hypothesis:
+        user += f"\nHypothesis: {hypothesis}"
+    if planned:
+        user += f"\nDatasets mentioned in the plan: {json.dumps(list(planned))}"
+    config = replace(model_config, temperature=min(model_config.temperature, 0.2)) if model_config \
+        else ModelConfig(model_name=DEFAULT_MODEL, temperature=0.2)
+    msgs = [ChatMessage(role="system", content=EngineerAgent.SUGGEST_PROMPT), ChatMessage(role="user", content=user)]
+    try:
+        _, data = await chat_json(llm, msgs, config, required=("datasets",))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("dataset name suggestion failed: %s", exc)
+        return []
+    names = (data or {}).get("datasets")
+    if not isinstance(names, list):
+        return []
+    return [n.strip() for n in names if isinstance(n, str) and 1 < len(n.strip()) <= 60 and "://" not in n][:5]
+
+
+def timeout_hint(stdout: str) -> str:
+    """Where a script that hit the time limit spent its time, from what it printed before it was stopped. A real run
+    timed out four times downloading a 150 MB CSV while each fix only shrank the models: nothing had been printed."""
+    lines = [line.strip() for line in (stdout or "").splitlines() if line.strip()]
+    loaded = any(_SHAPE.search(line) or "columns" in line.lower() for line in lines)
+    last = f" The last line it printed: {lines[-1][:200]!r}." if lines else ""
+    if not loaded:
+        downloading = bool(lines) and lines[-1].startswith("downloading ")
+        return ("The script exceeded the time limit BEFORE the data had loaded (it printed "
+                + ("nothing" if not lines else "no shape or columns") + " before it was stopped)." + last
+                + (" The download was still running: fetch() kept what arrived and resumes it in the next run. Keep"
+                   " the same dataset and the same fetch() call (do not switch to another source)."
+                   if downloading else
+                   " Downloads are slow here (about 0.3 MB/s): download every file with fetch(url) from the helpers,"
+                   " which resumes an interrupted download in the next run, instead of pd.read_csv(url), which starts"
+                   " from zero every time.")
+                + " Print 'loading data...' before and the shape right after loading.")
+    return ("The script exceeded the time limit AFTER the data loaded, while training/evaluating." + last
+            + " Subsample the rows (e.g. 10000, random_state=0), use smaller models (fewer trees, fewer iterations,"
+            " fewer CV folds) and keep the 5 seeds; print a line after each seed so the next run shows the progress.")
+
+
 def error_hints(error: str) -> list[str]:
     """Concrete fixes for known error patterns in ``error`` (empty when none matches)."""
     return [hint for pattern, hint in _ERROR_HINTS if pattern.search(error or "")]
@@ -555,6 +606,7 @@ def error_hints(error: str) -> list[str]:
 _DOWNLOAD_ERROR = re.compile(r"HTTP Error \d{3}|URLError|HTTPError|Name or service not known|name resolution|"
                              r"Connection (?:refused|reset)|timed out|OpenMLError|could not (?:download|fetch|load)",
                              re.IGNORECASE)
+_SHAPE = re.compile(r"\(\d+,\s*\d+\)")  # a printed DataFrame shape, e.g. (14240, 31)
 _METRIC_LINE = re.compile(r"^\s*([A-Za-z][\w \-./()]{0,60}?)\s*[:=]\s*(-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)\s*$", re.MULTILINE)
 
 

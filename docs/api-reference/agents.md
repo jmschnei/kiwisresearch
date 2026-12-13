@@ -80,6 +80,18 @@ can confirm or refute**: *"&lt;proposed method&gt; achieves better &lt;metric&gt
 - If the selected hypothesis is not a comparison (`is_comparative`), the agent takes, in this order: another
   comparative candidate from the list, one built from the selected hypothesis' structured fields (`from_parts`), or a
   reformulation by the model; failing all, the selected one unchanged (`hypothesis_form: "not_comparative"`).
+- The metric must fit the task: accuracy, F1 or ROC-AUC for a class or label, MAE or RMSE for a number. When topic or
+  hypothesis name a classification (classification, detection, fraud, sentiment, digit...) and neither names a
+  regression or forecast, `fit_metric` replaces "lower/better MAE, RMSE or MSE" in the hypothesis with
+  "higher accuracy".
+- The dataset must be a public dataset of exactly the topic's task, with its labels (fraud labels for fraud
+  detection, not credit risk). With internet access and dataset discovery on, the prompt also lists the verified
+  verified datasets found for the topic, to prefer if they fit: otherwise the model names a dataset from memory
+  (German Credit for a credit-card fraud topic). The search (the engineer's `find_datasets`) starts from the dataset
+  names given for the topic by the **engineer's** model (`suggest_dataset_names`, shared with the engineer; the factory
+  passes it as `dataset_namer`), because the topic's words alone found a synthetic time series for an intrusion topic
+  and the 3B ideation model answered "ESOL, Adult, German Credit" for a fraud topic. Recorded in `execution_results`:
+  `ideation_dataset_search_names`, `ideation_dataset_candidates`.
 - `data`: `hypotheses`, `rationale`, `selected_hypothesis`, `hypothesis_form` (how the final text was obtained).
 
 Skipped when the run is started with a hypothesis.
@@ -129,8 +141,10 @@ Writes **one self-contained Python script**, runs it in the sandbox and fixes it
 - Repeats split/train/evaluate for **5 seeds** (at least 3) and prints `SEED_RESULTS: {...}` per seed, then one
   `RESULTS_JSON: {...}` line with the means. No p-values (computed by the system), no figures.
 - **Offline** (`sandbox.network_isolated: true`): synthetic data or a bundled scikit-learn dataset.
-  **Online**: real public data — the verified datasets if any were found, otherwise OpenML CSVs, MoleculeNet, UCI,
-  raw GitHub files; print the columns after loading and never guess column names.
+  **Online**: real public data — the verified datasets if any were found, otherwise OpenML (`read_openml`), MoleculeNet,
+  UCI, raw GitHub files; every file downloaded with `fetch(url)`, which resumes an interrupted download in the next
+  attempt (see `DATA_LOADER` in [execution](execution.md)); print the columns after loading and never guess column
+  names.
 
 ### Dataset discovery (online only)
 
@@ -142,11 +156,12 @@ They are recorded in `execution_results["dataset_candidates"]` / `["dataset_sear
 ### Run → check → fix loop
 
 After every run `_problem()` decides what still has to be fixed, and the model gets the script, the output and that
-problem (with hints for known errors, `error_hints`). Up to `max_debug_iterations` (3) fixes:
+problem (with hints for known errors, `error_hints`: string targets or features, rare classes, missing values, a
+filter that kept no rows, missing packages...). Up to `max_debug_iterations` (3) fixes:
 
 | Problem | When |
 |---------|------|
-| The run failed | Error, timeout |
+| The run failed | Error, timeout (`timeout_hint` says whether the script stopped before the data loaded — a slow download: use `fetch`, or, if a `fetch` download was still running, keep the same call because it resumes — or while training, from what it printed) |
 | Synthetic data although internet is available | Once; the message differs if the real data loaded but later code failed, if the download failed, or if verified datasets exist |
 | All methods gave identical results | Once |
 | Implausible metrics (`implausible_metrics`) | Once: ROC-AUC < 0.4 (inverted anomaly scores), accuracy/F1/AUC exactly 1.0 (label leakage) |

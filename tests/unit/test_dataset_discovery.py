@@ -44,8 +44,8 @@ def test_single_keywords_are_not_searched():
             return json.dumps({"data": {"dataset": [_entry(9, "graph-inference")]}}).encode()
         if "data/features/9" in url:
             return json.dumps({"data_features": {"feature": [{"name": "x"}]}}).encode()
-        if "data/get_csv/900" in url:
-            return b"x\n1\n"
+        if "data/v1/download/900" in url:
+            return b"@relation g\n@attribute x numeric\n@data\n1\n"
         if "api/datasets?search=" in url:
             return b"[]"
         raise AssertionError(url)
@@ -84,9 +84,10 @@ def _fake_web(fail_hf_file=False):
                 {"name": "smiles"}, {"name": "logS", "is_target": "true"}, {"name": "row", "is_row_identifier": "true"}]}}).encode()
         if "data/features" in url:
             raise RuntimeError("HTTP 404")  # unverifiable -> dropped
-        if "data/get_csv/200" in url:  # OpenML's CSV export of dataset 2: the columns as loaded
+        if "data/v1/download/200" in url:  # the ARFF file of dataset 2 (file id 200): its header names the columns
             assert max_bytes
-            return b"smiles,logS,row\nCCO,-0.77,1\n"
+            return (b"@relation esol\n@attribute smiles string\n@attribute 'logS' numeric\n@attribute row numeric\n"
+                    b"@data\nCCO,-0.77,1\n")
         if "api/datasets?search=" in url:
             return json.dumps([{"id": "lab/esol"}, {"id": "lab/gated", "gated": "auto"}]).encode()
         if "api/datasets/lab/esol" in url:
@@ -108,13 +109,13 @@ def test_finder_returns_only_verified_candidates():
     found = asyncio.run(DatasetFinder(get=get)({"datasets": [{"name": "ESOL"}]}, "aqueous solubility"))
     assert [c.source for c in found] == ["openml", "huggingface"]
     openml, hf = found
-    assert openml.load.endswith('pd.read_csv("https://www.openml.org/data/get_csv/200", na_values=["?"])  # missing values are "?"')
+    assert openml.load.startswith("df = read_openml(2)")
     assert openml.columns == ["smiles", "logS", "row"] and openml.target == "logS" and "fetch_openml" not in openml.load
     assert hf.url.endswith("/lab/esol/resolve/main/train.csv") and hf.columns == ["smiles", "logS"]
     assert "license: mit" in hf.note and "test.csv" in hf.note and "big.csv" not in hf.note
     assert not any("gated" in u for u in urls)
     text = format_candidates(found)
-    assert "VERIFIED DATASETS" in text and "data/get_csv/200" in text and 'pd.read_csv("https://' in text
+    assert "VERIFIED DATASETS" in text and "read_openml(2)" in text and 'pd.read_csv(fetch("https://' in text
 
     get, _ = _fake_web(fail_hf_file=True)
     found = asyncio.run(DatasetFinder(get=get)({"datasets": [{"name": "ESOL"}]}))
@@ -204,8 +205,13 @@ def test_factory_wires_discovery_only_with_network(tmp_path):
     assert AgentFactory(s).create("engineer")._dataset_finder is None  # network isolated by default
     s.sandbox.network_isolated = False
     assert AgentFactory(s).create("engineer")._dataset_finder is not None
+    ideation = AgentFactory(s).create("ideation")
+    assert ideation._dataset_finder is not None  # ideation is shown datasets that exist ...
+    namer = ideation._dataset_namer  # ... searched by names from the engineer's model
+    assert namer.args[1].model_name == AgentFactory(s).create("engineer")._model_config.model_name
     s.sandbox.dataset_discovery = False
     assert AgentFactory(s).create("engineer")._dataset_finder is None
+    assert AgentFactory(s).create("ideation")._dataset_finder is None
 
 
 def test_reviewer_format_example_is_json_and_verdict_is_required():
@@ -317,3 +323,205 @@ def test_partial_matches_keep_one_dataset_per_family():
            enumerate(["KDDCup09_appetency", "KDDCup09_churn", "KDDCup09_upselling", "kddcup"])]
     names = [e["name"] for e in openml_matches(cat, ["KDD-CUP", "kddcup09"], limit=4)]
     assert names == ["kddcup", "KDDCup09_appetency"]
+
+
+def test_partial_matches_must_fit_the_experiment():
+    """Names found by a partial match in real runs, for the topics they were found for."""
+    from kiwis.execution.dataset_discovery import context_tokens, fits_context
+
+    def ok(name, term, topic, names=()):
+        return fits_context(name, term, context_tokens(topic, list(names)))
+
+    intrusion = "network intrusion detection with anomaly detection methods"
+    assert not ok("KDDCup09_appetency", "KDD-CUP", intrusion, ["kddcup99"])  # a marketing table
+    assert ok("kdd_cup_1999", "KDD-CUP", intrusion) and ok("KDDCup99", "kddcup", intrusion)
+    sentiment = "sentiment classification of short product reviews"
+    assert not ok("IMDB.drama", "imdb", sentiment) and not ok("IMDb-Indonesian-Movies", "imdb", sentiment)
+    assert not ok("augmented-glue-sst2", "sst2", sentiment) and ok("SST2_Subset", "sst2", sentiment)
+    digits = "handwritten digit classification with small neural networks"
+    assert ok("mnist_784", "mnist", digits) and not ok("MindBigData2022_MNIST_MU", "mnist", digits)
+    assert not ok("mnist_rotation", "mnist", digits) and ok("Fashion-MNIST", "mnist", digits, ["fashion-mnist"])
+    fraud = "credit card fraud detection on imbalanced tabular transaction data"
+    assert ok("CreditCardSubset", "creditcard", fraud) and ok("creditcardfraudtraining", "creditcard", fraud)
+    assert ok("Creditcard-fraud-detection", "creditcard", fraud) and not ok("credit-card-clients", "credit card", fraud)
+    assert ok("adult_income_p", "adult", "income prediction from census data with gradient boosting")
+    assert ok("MoleculeNet_Lipophilicity", "lipophilicity", "graph neural networks for molecular property prediction")
+
+
+def test_finder_drops_partial_matches_about_something_else():
+    cat = [_entry(1, "KDDCup09_appetency"), _entry(2, "KDDCup99")]
+
+    async def get(url, max_bytes=None):
+        if "data/list" in url:
+            return json.dumps({"data": {"dataset": cat}}).encode()
+        if "data/features" in url:
+            return json.dumps({"data_features": {"feature": [{"name": "x"}]}}).encode()
+        if "data/v1/download" in url:
+            return b"@attribute x numeric\n@attribute label {normal,attack}\n@data\n1,normal\n"
+        if "api/datasets?search=" in url:
+            return json.dumps([{"id": "someone/credit-card-clients"}]).encode()
+        raise AssertionError(url)
+
+    found = asyncio.run(DatasetFinder(get=get)({}, "network intrusion detection", names=["KDD-CUP"]))
+    assert [c.name.split(" ")[0] for c in found] == ["KDDCup99"]
+    assert asyncio.run(DatasetFinder(get=get)({}, "credit card fraud", names=["credit card"])) == []
+
+
+def test_arff_columns():
+    from kiwis.execution.dataset_discovery import arff_columns
+    head = (b"% comment\n@RELATION adult\n@attribute 'age' {0,1}\n@ATTRIBUTE \"native country\" string\n"
+            b"@attribute class {<=50K,>50K}\n")
+    assert arff_columns(head + b"@data\n0,'United-States',>50K\n") == ["age", "native country", "class"]
+    assert arff_columns(head) == []  # header cut before @data: unverified
+    assert arff_columns(head + b"@DATA\n{0 1, 2 >50K}\n") == []  # sparse rows: read_openml cannot read them
+
+
+def test_openml_loader_reads_arff(tmp_path, monkeypatch):
+    """The helper the scripts copy, run on a cached ARFF file with quoted names and values, '?' and a comment."""
+    import pytest
+    pytest.importorskip("pandas")  # the sandbox has it; the development environment may not
+    from kiwis.execution.dataset_discovery import DATA_LOADER
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "openml_7.arff").write_text(
+        "@relation t\n@attribute 'age' numeric\n@attribute \"work class\" {Private,'Self-emp'}\n"
+        "@attribute class {a,b}\n@data\n% a comment\n39, Private,a\n?,'Self-emp',b\n")
+    ns = {}
+    exec(DATA_LOADER, ns)
+    df = ns["read_openml"](7)
+    assert list(df.columns) == ["age", "work class", "class"] and df.shape == (2, 3)
+    assert df["work class"].tolist() == ["Private", "Self-emp"] and df["age"].isna().tolist() == [False, True]
+
+
+def test_timeout_hint_says_where_the_time_went():
+    from kiwis.agents.engineer_agent import timeout_hint
+    assert "BEFORE the data had loaded" in timeout_hint("") and "fetch(url)" in timeout_hint("")
+    resumed = timeout_hint("loading data...\ndownloading https://x/creditcard.csv from 40 MB...\n")
+    assert "resumes it in the next run" in resumed and "do not switch" in resumed
+    assert "'loading data...'" in timeout_hint("loading data...\n") and "BEFORE" in timeout_hint("loading data...\n")
+    after = timeout_hint("loading\n(14240, 31)\nseed 0 done\n")
+    assert "AFTER the data loaded" in after and "'seed 0 done'" in after
+
+
+def test_hub_files_too_big_to_download_in_time_are_skipped():
+    """fetch resumes a download over several attempts: the 150 MB creditcard.csv is kept, 1 GB files are not."""
+    from kiwis.execution.dataset_discovery import _hf_files
+    info = {"siblings": [{"rfilename": "creditcard.csv", "size": 150_828_752}, {"rfilename": "huge.csv", "size": 10**9},
+                         {"rfilename": "small.csv", "size": 5_000_000}]}
+    assert sorted(_hf_files(info)) == [("creditcard.csv", 150_828_752), ("small.csv", 5_000_000)]
+
+
+def _run_loader(tmp_path, monkeypatch, arff, drop_first=False, busy_first=False, short_first=False):
+    """read_openml(42) against a fake server that answers Range requests (the first one dropping after 20 bytes if
+    ``drop_first``). pandas is replaced by a stub: only the download is tested. Returns (result, Range headers)."""
+    import http.client
+    import types
+    import urllib.request
+    from kiwis.execution.dataset_discovery import DATA_LOADER
+
+    import time
+    import urllib.error
+
+    ranges, calls = [], []
+    monkeypatch.setattr(time, "sleep", lambda s: None)
+
+    class Resp:
+        def __init__(self, chunks, status=206, length=None):
+            self.status, self._chunks = status, list(chunks)
+            self.headers = {"Content-Length": str(length)} if length is not None else {}
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+        def read(self, n=-1):
+            chunk = self._chunks.pop(0) if self._chunks else b""
+            if isinstance(chunk, Exception):
+                raise chunk
+            return chunk
+
+    def urlopen(req, timeout=None):
+        url = req if isinstance(req, str) else req.full_url
+        calls.append(url)
+        if busy_first and len(calls) == 1:
+            raise urllib.error.HTTPError(url, 429, "Too Many Requests", {}, None)
+        if "api/v1/json/data/42" in url:
+            return Resp([b'{"data_set_description": {"url": "https://x/f.arff"}}'], 200)
+        ranges.append(req.headers["Range"])
+        start = int(req.headers["Range"].split("=")[1].rstrip("-"))
+        if drop_first and len(ranges) == 1:
+            return Resp([arff[start:start + 20], http.client.IncompleteRead(b"", 10)])
+        if short_first and len(ranges) == 1:  # announces the whole file, sends 20 bytes, closes without an error
+            return Resp([arff[start:start + 20]], length=len(arff) - start)
+        return Resp([arff[start:]])
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    monkeypatch.setitem(sys.modules, "pandas", types.SimpleNamespace(read_csv=lambda buf, **kw: (buf.getvalue(), kw["names"])))
+    monkeypatch.chdir(tmp_path)
+    ns = {}
+    exec(DATA_LOADER, ns)
+    return ns["read_openml"](42), ranges
+
+
+def test_openml_loader_resumes_a_dropped_download(tmp_path, monkeypatch):
+    """read_openml looks the ARFF file up by dataset id and resumes with a Range request when the connection drops
+    (seen with the 128 MB MNIST file)."""
+    arff = b"@relation t\n@attribute a numeric\n@data\n1\n2\n"
+    (body, names), ranges = _run_loader(tmp_path, monkeypatch, arff, drop_first=True)
+    assert names == ["a"] and body.strip() == "1\n2"
+    assert ranges == ["bytes=0-", "bytes=20-"]  # the second request resumes at byte 20
+    assert (tmp_path / "data" / "openml_42.arff").read_bytes() == arff
+    assert not (tmp_path / "data" / "openml_42.arff.part").exists()
+
+
+def test_openml_loader_resumes_the_download_of_an_earlier_run(tmp_path, monkeypatch):
+    """A run killed by the time limit leaves data/openml_<id>.arff.part; the next attempt continues from there
+    instead of downloading the whole file again (MNIST never finished in 300 s otherwise)."""
+    arff = b"@relation t\n@attribute a numeric\n@data\n1\n2\n"
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "openml_42.arff.part").write_bytes(arff[:25])
+    (body, _), ranges = _run_loader(tmp_path, monkeypatch, arff)
+    assert ranges == ["bytes=25-"] and body.strip() == "1\n2"
+
+
+def test_fetch_resumes_when_the_connection_closes_early_without_an_error(tmp_path, monkeypatch):
+    """resp.read(n) returns b"" when the server closes early: a MNIST download stopped at 42 of 128 MB, and the cut
+    file was parsed into 23 288 rows with a last row of NaN. The size announced by Content-Length is checked."""
+    arff = b"@relation t\n@attribute a numeric\n@data\n1\n2\n"
+    (body, _), ranges = _run_loader(tmp_path, monkeypatch, arff, short_first=True)
+    assert ranges == ["bytes=0-", "bytes=20-"] and body.strip() == "1\n2"
+
+
+def test_openml_loader_waits_when_openml_is_busy(tmp_path, monkeypatch):
+    """OpenML answers 429 Too Many Requests when several runs query it at once: wait and retry, do not fail."""
+    arff = b"@relation t\n@attribute a numeric\n@data\n1\n2\n"
+    (body, _), ranges = _run_loader(tmp_path, monkeypatch, arff, busy_first=True)
+    assert ranges == ["bytes=0-"] and body.strip() == "1\n2"
+
+
+def test_fetch_names_the_file_after_the_url_and_reuses_it(tmp_path, monkeypatch):
+    import types
+    import urllib.request
+    from kiwis.execution.dataset_discovery import DATA_LOADER
+
+    calls = []
+
+    class Resp:
+        status, headers = 200, {}
+        def __init__(self):
+            self._chunks = [b"a,b\n1,2\n"]
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+        def read(self, n=-1):
+            return self._chunks.pop(0) if self._chunks else b""
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=None: calls.append(req.full_url) or Resp())
+    monkeypatch.setitem(sys.modules, "pandas", types.SimpleNamespace())
+    monkeypatch.chdir(tmp_path)
+    ns = {}
+    exec(DATA_LOADER, ns)
+    url = "https://huggingface.co/datasets/lab/cc/resolve/main/creditcard.csv"
+    path = ns["fetch"](url)
+    assert path.startswith("data/") and path.endswith("creditcard.csv") and open(path).read() == "a,b\n1,2\n"
+    assert ns["fetch"](url) == path and calls == [url]  # the second call reuses the file

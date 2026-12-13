@@ -57,9 +57,24 @@ def test_no_network_by_default(tmp_path):
 
 
 def test_timeout_kills_the_container(tmp_path):
-    r = run(sandbox(tmp_path, timeout=3).execute_python("import time\ntime.sleep(60)\n"))
+    sb = sandbox(tmp_path, timeout=3)
+    code = ("import os, time\nos.makedirs('data', exist_ok=True)\nopen('data/x.csv.part', 'w').write('half')\n"
+            "print('loading data...', flush=True)\ntime.sleep(60)\n")
+    r = run(sb.execute_python(code))
     assert r.status == ExecutionStatus.TIMEOUT and r.execution_time_seconds < 30
+    assert "loading data..." in r.stdout and "timed out after 3s" in r.stderr  # the output before the kill is kept
+    # so are the files: the next attempt resumes the partial download
+    assert open(os.path.join(sb.work_dir, "data", "x.csv.part")).read() == "half"
     assert containers_left() == []
+
+
+def test_files_deleted_by_the_script_are_gone_afterwards(tmp_path):
+    """A finished download renames data/x.part to data/x: the .part must not come back from the host copy."""
+    sb = sandbox(tmp_path)
+    run(sb.execute_python("import os\nos.makedirs('data', exist_ok=True)\nopen('data/x.part', 'w').write('all')\n"))
+    r = run(sb.execute_python("import os\nos.replace('data/x.part', 'data/x')\nprint(sorted(os.listdir('data')))\n"))
+    assert r.status == ExecutionStatus.SUCCESS and "['x']" in r.stdout
+    assert sorted(os.listdir(os.path.join(sb.work_dir, "data"))) == ["x"]
 
 
 def test_memory_limit_is_enforced(tmp_path):

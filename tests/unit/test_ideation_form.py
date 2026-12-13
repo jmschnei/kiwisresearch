@@ -72,3 +72,62 @@ def test_reformulation_and_fallback():
     # the reformulation is still vague (twice: answer + reformat retry): the original is kept and flagged
     state, out, _ = _run(_reply({"hypothesis": VAGUE}), json.dumps({"hypothesis": VAGUE}))
     assert state.hypothesis == VAGUE and out.data["hypothesis_form"] == "not_comparative"
+
+
+def test_fit_metric_uses_accuracy_for_classification():
+    from kiwis.agents.ideation_agent import fit_metric
+    digits = "handwritten digit classification with small neural networks"
+    assert fit_metric("Pruning achieves lower Mean Absolute Error (MAE) than random pruning on MNIST.", digits) == \
+        "Pruning achieves higher accuracy than random pruning on MNIST."
+    assert fit_metric("A achieves better RMSE than B on transactions.", "credit card fraud detection") == \
+        "A achieves higher accuracy than B on transactions."
+    # a number to predict keeps its error metric
+    assert fit_metric("A achieves better MAE than B.", "short-term forecasting of electricity consumption") == \
+        "A achieves better MAE than B."
+    assert fit_metric("A achieves higher F1 than B.", digits) == "A achieves higher F1 than B."
+
+
+def test_ideation_is_shown_the_datasets_found_for_the_topic():
+    """Without them a model named German Credit (credit risk) for a credit-card fraud topic. The search starts from
+    the dataset names a model knows for the task: the topic's words alone found a synthetic time series for an
+    intrusion topic."""
+    from types import SimpleNamespace
+    seen = []
+
+    async def finder(plan, topic, hypothesis, names=()):
+        seen.append((plan, topic, hypothesis, list(names)))
+        return [SimpleNamespace(name="creditcard (OpenML id 1597, version 1)", target="Class", rows=284807)]
+
+    async def broken(plan, topic, hypothesis, names=()):
+        raise RuntimeError("offline")
+
+    topic, names = "credit card fraud detection", json.dumps({"datasets": ["creditcard"]})
+    llm, state = _LLM(names, _reply({"hypothesis": GOOD})), PipelineState(research_topic=topic)
+    asyncio.run(IdeationAgent(llm_provider=llm, model_config=ModelConfig(model_name="m"), dataset_finder=finder).execute(state))
+    assert seen == [({}, topic, "", ["creditcard"])] and topic in llm.prompts[0]
+    assert "creditcard (OpenML id 1597, version 1): target column Class, 284807 rows" in llm.prompts[1]
+    assert state.execution_results["ideation_dataset_candidates"] == ["creditcard (OpenML id 1597, version 1)"]
+    assert state.execution_results["ideation_dataset_search_names"] == ["creditcard"]
+
+    llm, state = _LLM(names, _reply({"hypothesis": GOOD})), PipelineState(research_topic=topic)
+    asyncio.run(IdeationAgent(llm_provider=llm, model_config=ModelConfig(model_name="m"), dataset_finder=broken).execute(state))
+    assert "Public datasets found" not in llm.prompts[1] and state.hypothesis  # still runs
+    _, _, llm = _run(_reply({"hypothesis": GOOD}))  # no finder (offline sandbox): no list, no extra call
+    assert "Public datasets found" not in llm.prompts[0] and len(llm.prompts) == 1
+
+
+def test_ideation_asks_the_given_namer_for_dataset_names():
+    """The factory passes a namer on the engineer's larger model; the ideation model is then asked only once."""
+    seen = []
+
+    async def namer(topic):
+        return ["KDDCup99", "NSL-KDD"]
+
+    async def finder(plan, topic, hypothesis, names=()):
+        seen.append(list(names))
+        return []
+
+    llm, state = _LLM(_reply({"hypothesis": GOOD})), PipelineState(research_topic="network intrusion detection")
+    asyncio.run(IdeationAgent(llm_provider=llm, model_config=ModelConfig(model_name="m"), dataset_finder=finder,
+                              dataset_namer=namer).execute(state))
+    assert seen == [["KDDCup99", "NSL-KDD"]] and len(llm.prompts) == 1
