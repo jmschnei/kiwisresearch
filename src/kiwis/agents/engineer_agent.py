@@ -514,6 +514,11 @@ _ERROR_HINTS = [
      "column is covered, including the ones created by encoding: numeric columns SimpleImputer(strategy='median'), "
      "string columns SimpleImputer(strategy='most_frequent') before the encoder, in a ColumnTransformer; drop rows "
      "whose TARGET is missing (`df = df.dropna(subset=[target])`). Do not impute only some columns."),
+    (re.compile(r"Found array with 0 sample\(s\)|Not enough .{0,40}samples", re.IGNORECASE),
+     "A filter on the data kept no rows, usually a comparison with a label value that does not occur exactly: print "
+     "`df[target].value_counts()` and compare with the printed values (KDDCup99 writes 'normal.' with a trailing dot; "
+     "labels may differ in case or spaces: compare `df[target].astype(str).str.strip().str.rstrip('.').str.lower()`). "
+     "Never skip a method of the hypothesis because its data is empty."),
     (re.compile(r"ModuleNotFoundError: No module named", re.IGNORECASE),
      "That package is not installed and cannot be installed: use numpy/pandas/scipy/scikit-learn instead."),
 ]

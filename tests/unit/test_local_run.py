@@ -708,6 +708,8 @@ def test_known_errors_get_a_concrete_fix_hint():
     assert "binary" in error_hints("ValueError: The least populated class in y has only 1 member, which is too few.")[0]
     # the census run hit this twice in a row after encoding the string columns
     assert "most_frequent" in error_hints("ValueError: Input X contains NaN.\nHistGradientBoostingClassifier ...")[0]
+    empty = "ValueError: Found array with 0 sample(s) (shape=(0, 41)) while a minimum of 1 is required by LocalOutlierFactor."
+    assert "'normal.'" in error_hints(empty)[0] and "value_counts" in error_hints(empty)[0]
     assert error_hints("ZeroDivisionError: division by zero") == []
 
 
