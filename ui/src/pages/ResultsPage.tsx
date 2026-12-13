@@ -10,6 +10,7 @@ import {
   AnalysisPanel, AttemptsPanel, CorrectionsPanel, DataPanel, MetricsPanel, VerdictBadge, VerdictPanel, WarningsPanel, correctionCount,
 } from '@/components/results/ExperimentPanels';
 import { ReproducibilityPanel } from '@/components/results/ReproducibilityPanel';
+import type { RawJson } from '@/types/api';
 import { API_ORIGIN, ApiError, resultsApi } from '@/services/api';
 import { CONSENSUS_LABEL, formatUsd, reviewVerdict } from '@/lib/format';
 
@@ -28,7 +29,7 @@ function useResearchState(id: string | undefined, enabled: boolean) {
     queryKey: ['research-state', id],
     enabled: !!id && enabled,
     retry: false,
-    queryFn: async () => JSON.parse(await resultsApi.artifactText(id!, 'state.json')) as Record<string, any>,
+    queryFn: async () => JSON.parse(await resultsApi.artifactText(id!, 'state.json')) as Record<string, RawJson>,
   });
 }
 
@@ -78,7 +79,7 @@ export function ResultsPage() {
   const ex = experiment.data;
   const notReady = paper.error instanceof ApiError && paper.error.code === 'NOT_READY';
   const consensus = p ? CONSENSUS_LABEL[p.reviewConsensus] : null;
-  const lastReview = (st.review_feedback as any[] | undefined)?.slice(-1)[0];
+  const lastReview = (st.review_feedback as RawJson[] | undefined)?.slice(-1)[0];
   const rounds = review.data?.rounds ?? [];
   const chartData = (review.data?.metrics ?? []).map((m) => ({ name: m.name, score: m.score, color: m.color, description: m.description }));
 
@@ -309,12 +310,12 @@ export function ResultsPage() {
                           objeciones: {r.weaknesses}{r.fatal > 0 && ` (${r.fatal} fatales)`} · nota por criterios {r.score}/10
                         </span>
                       </div>
-                      {r.rationale && <p className="text-[12px] text-gray-400 mt-2">{r.rationale}</p>}
                       {reviewVerdict(r.verdict).variant === 'red' && r.score >= 7 && (
                         <p className="text-[11px] text-cyber-yellow mt-2">
                           El revisor rechaza el artículo aunque sus objeciones restan poco: la decisión es suya y se basa en lo que explica abajo; la nota solo cuenta las objeciones según su gravedad.
                         </p>
                       )}
+                      {r.rationale && <p className="text-[12px] text-gray-400 mt-2">{r.rationale}</p>}
                       {r.requiredChanges.length > 0 && (
                         <ul className="list-disc pl-5 mt-2 text-[12px] text-gray-400 space-y-0.5">
                           {r.requiredChanges.map((c, i) => <li key={i}>{c}</li>)}

@@ -1,6 +1,10 @@
 export * from './swarm';
 import type { ResearchType, ResearchDomain, PipelineStatus, StepStatus, AgentStatus } from './swarm';
 
+/** JSON whose shape the backend does not fix (event payloads, the saved pipeline state): read field by field. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export type RawJson = any;
+
 // ─── Request DTOs (send to FastAPI) ───
 
 export interface CreateResearchRequest {
@@ -18,7 +22,7 @@ export interface CreateResearchRequest {
 export interface ReexecuteStepRequest {
   pipelineId: string;
   stepNum: number;
-  override?: Record<string, any>;
+  override?: Record<string, unknown>;
 }
 
 export interface UpdatePipelineStatusRequest {
@@ -139,13 +143,13 @@ export interface ApiResponse<T> {
 export interface ApiError {
   code: string;
   message: string;
-  details?: Record<string, any>;
+  details?: Record<string, unknown>;
 }
 
 // WebSocket event types
 export interface WsEvent {
   type: 'pipeline_update' | 'step_update' | 'log_entry' | 'agent_status_change' | 'cost_update' | 'paper_ready' | 'reproduction_update';
-  payload: Record<string, any>;
+  payload: Record<string, RawJson>;
   timestamp: string;
 }
 
@@ -161,7 +165,7 @@ export interface StepUpdatePayload {
   stepNum: number;
   agent: string;
   status: StepStatus;
-  output?: Record<string, any>;
+  output?: Record<string, unknown>;
 }
 
 export interface AgentStatusChangePayload {
