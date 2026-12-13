@@ -205,13 +205,14 @@ def create_app(
         return _ok(manager.list_artifacts(job_or_404(pipeline_id)))
 
     @app.get(f"{PREFIX}/results/{{pipeline_id}}/artifacts/{{artifact_id}}/download")
-    async def download_artifact(pipeline_id: str, artifact_id: str):
+    async def download_artifact(pipeline_id: str, artifact_id: str, inline: bool = False):
+        """``inline=true`` lets the browser show the file (the PDF viewer embeds it) instead of saving it."""
         job = job_or_404(pipeline_id)
         try:
             path = manager.artifact_path(job, artifact_id)
         except KeyError as e:
             raise HTTPException(404, e.args[0])
-        return FileResponse(path, filename=path.name)
+        return FileResponse(path, filename=path.name, content_disposition_type="inline" if inline else "attachment")
 
     @app.get(f"{PREFIX}/results/{{pipeline_id}}/experiment")
     async def get_experiment(pipeline_id: str):

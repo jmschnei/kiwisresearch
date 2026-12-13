@@ -82,7 +82,7 @@ def test_full_run_exposes_steps_results_and_costs(tmp_path):
 
         paper = c.get(f"/api/v1/results/{pid}/paper").json()["data"]
         assert paper["title"] == "Fake Paper" and paper["reviewConsensus"] == "accepted"
-        assert paper["pdfUrl"].endswith("paper.pdf/download")
+        assert paper["pdfUrl"].endswith("paper.pdf/download?inline=true")
         writing = next(m for m in paper["metrics"] if m["name"] == "Escritura")
         assert writing["score"] == 8
 
@@ -90,6 +90,10 @@ def test_full_run_exposes_steps_results_and_costs(tmp_path):
         assert {"paper.pdf", "experiment.py", "state.json"} <= arts
         dl = c.get(f"/api/v1/results/{pid}/artifacts/paper.pdf/download")
         assert dl.status_code == 200 and dl.content.startswith(b"%PDF")
+        assert dl.headers["content-disposition"].startswith("attachment")
+        # The embedded viewer gets it inline: an attachment inside an iframe is downloaded, not shown.
+        shown = c.get(paper["pdfUrl"])
+        assert shown.status_code == 200 and shown.headers["content-disposition"].startswith("inline")
 
         cost = c.get(f"/api/v1/costs?pipeline_id={pid}").json()["data"]
         assert cost["tokensUsed"] == 7 * 1500

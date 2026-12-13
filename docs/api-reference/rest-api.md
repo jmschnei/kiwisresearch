@@ -91,7 +91,7 @@ running is marked failed and its steps can be re-run. Finished jobs can be clean
 | `POST /results/{id}/reproduce` | Re-run the experiment in a fresh sandbox in the background (202); 409 while the job or another re-run is running, or without a script |
 | `GET /results/{id}/review` | Review rounds with scores per criterion, weaknesses, required changes and the decision |
 | `GET /results/{id}/artifacts` | Files of the job (`.pdf`, `.tex`, `.bib`, `.py`, `.csv`, `.json`, `.md`, images) |
-| `GET /results/{id}/artifacts/{artifactId}/download` | Download one file |
+| `GET /results/{id}/artifacts/{artifactId}/download` | Download one file; `?inline=true` lets the browser show it (the paper's `pdfUrl` uses it) |
 
 `GET /results/{id}/experiment` is computed from the saved state with the pipeline's own functions:
 
