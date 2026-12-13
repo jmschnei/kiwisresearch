@@ -37,6 +37,7 @@ def pipeline_view(job: Job) -> dict:
         "revising": job.revising,
         "reviewRound": job.review_round,
         "reviewMax": job.review_max,
+        "source": job.source,  # "cli": started with `kiwis run`, read-only in the dashboard
     }
 
 
@@ -129,7 +130,7 @@ def paper_view(manager: JobManager, job: Job) -> dict | None:
         "title": content.get("title", "Untitled"),
         "authors": ["Kiwis Research System"],
         "abstract": (content.get("sections", {}) or {}).get("abstract") or content.get("abstract", ""),
-        "pdfUrl": f"/api/v1/results/{job.id}/artifacts/paper.pdf/download" if pdf.exists() else None,
+        "pdfUrl": f"/api/v1/results/{job.id}/artifacts/paper.pdf/download?inline=true" if pdf.exists() else None,
         "metrics": review["metrics"],
         "overallScore": round(sum(m["score"] for m in review["metrics"]) / len(review["metrics"]), 1)
         if review["metrics"] else 0,

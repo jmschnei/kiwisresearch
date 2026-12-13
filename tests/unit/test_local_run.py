@@ -625,6 +625,57 @@ def test_engineer_asks_once_when_all_methods_are_identical():
     assert state.execution_results["metrics"] == {"mae_proposed": 0.61, "mae_baseline": 0.61}
 
 
+def test_engineer_reports_each_attempt_and_why_it_is_fixed():
+    """The dashboard shows what happens inside the execution step: each run, its outcome and the reason for a fix."""
+    from kiwis.agents.engineer_agent import EngineerAgent
+    from kiwis.api.jobs import progress_log
+    from kiwis.execution.sandbox import ExecutionResult, ExecutionStatus
+    from kiwis.orchestrator.pipeline import PipelineState
+
+    good = _seeds(mae_proposed=0.5, mae_baseline=0.7) + 'RESULTS_JSON: {"mae_proposed": 0.5, "mae_baseline": 0.7}'
+
+    class TimeoutThenOk:
+        network_enabled = False
+
+        def __init__(self):
+            self.runs = 0
+
+        async def execute_python(self, code, filename="experiment.py"):
+            self.runs += 1
+            if self.runs == 1:
+                return ExecutionResult(status=ExecutionStatus.TIMEOUT, stdout="downloading https://x/y.csv from 3 MB...",
+                                       execution_time_seconds=300.0)
+            return ExecutionResult(status=ExecutionStatus.SUCCESS, stdout=good, execution_time_seconds=12.3)
+
+    events = []
+    agent = EngineerAgent(llm_provider=_Coder(), model_config=ModelConfig(model_name="m"), sandbox=TimeoutThenOk())
+    agent.progress = lambda event, **data: events.append((event, data))
+    asyncio.run(agent.execute(PipelineState(research_topic="t")))
+    assert [e for e, _ in events] == ["attempt_started", "attempt_finished", "fixing", "attempt_started", "attempt_finished"]
+    assert events[1][1] == {"attempt": 1, "status": "timeout", "seconds": 300.0, "downloading": True}
+    assert events[2][1] == {"attempt": 1, "kind": "timeout"}
+    shown = [progress_log(e, d) for e, d in events]
+    assert shown[1] == ("Intento 1: tiempo agotado tras 300s durante la descarga de datos (el siguiente intento la "
+                        "reanuda)", "warning")
+    assert shown[2] == ("Intento 1: se agotó el tiempo → el depurador prepara el intento 2", "warning")
+    assert shown[4] == ("Intento 2: el script terminó en 12s", "success")
+
+
+def test_problem_kind_names_the_check_that_asked_for_a_fix():
+    from kiwis.agents.engineer_agent import EngineerAgent
+    from kiwis.execution.sandbox import ExecutionResult, ExecutionStatus
+
+    agent = EngineerAgent()
+    agent._asked_for_real_data = agent._asked_for_sane_metrics = agent._asked_for_seeds = False
+    agent._asked_for_distinct_methods = False
+    ok = ExecutionResult(status=ExecutionStatus.SUCCESS,
+                         stdout=_seeds(acc_proposed=0.8, acc_baseline=0.8) + 'RESULTS_JSON: {"acc_proposed": 0.8, "acc_baseline": 0.8}')
+    before = agent._asked_flags()
+    assert agent._problem(ok) and agent._problem_kind(ok, before) == "identical_methods"
+    failed = ExecutionResult(status=ExecutionStatus.FAILED, stderr="KeyError")
+    assert agent._problem_kind(failed, agent._asked_flags()) == "failed"
+
+
 def test_printed_results_left_out_of_results_json_are_kept():
     """A real run printed a Random Forest that beat the proposed method but left it out of RESULTS_JSON."""
     from kiwis.agents.data_analyst_agent import hypothesis_outcome

@@ -8,7 +8,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { swarmWs } from '@/services/websocket';
 import { useDashboardStore } from '@/store/dashboard';
 import { queryKeys } from '@/hooks/useApi';
-import type { TerminalLog } from '@/types/api';
+import type { RawJson, TerminalLog } from '@/types/api';
 
 const hhmmss = (iso: string) => {
   const d = new Date(iso);
@@ -27,7 +27,7 @@ export const AGENT_KEY_BY_NAME: Record<string, string> = {
   Sistema: 'system',
 };
 
-export function toTerminalLog(raw: any): TerminalLog {
+export function toTerminalLog(raw: RawJson): TerminalLog {
   return {
     id: raw.id,
     timestamp: hhmmss(raw.timestamp),
@@ -49,7 +49,7 @@ export function useLiveSync(): void {
       if (s === 'connected') qc.invalidateQueries(); // resync anything missed while offline
     });
     const offEvents = swarmWs.subscribe((ev) => {
-      const p: any = ev.payload;
+      const p: RawJson = ev.payload;
       switch (ev.type) {
         case 'log_entry':
           if (p.pipelineId) addLog(p.pipelineId, toTerminalLog(p));

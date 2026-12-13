@@ -53,3 +53,5 @@ Define `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `DEEPSEEK_API_KEY` en el entorno
   estado completo; más los artefactos). Al arrancar, `kiwis serve` las restaura. Una investigación que estaba en curso cuando el
   servidor se detuvo aparece como *fallida* y se puede continuar con «Continuar desde el paso N» en el inspector de pasos.
 - Eliminar una investigación borra también su carpeta.
+- Las ejecuciones lanzadas con `kiwis run` (`output/runs/<nombre>/`) también aparecen, con la etiqueta *Terminal*, en solo
+  lectura: no se pueden eliminar ni re-ejecutar sus pasos desde el panel, y el panel nunca escribe en su carpeta.

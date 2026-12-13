@@ -32,6 +32,9 @@ class FakeAgent:
             data = {"rationale": "because", "hypotheses": [{"hypothesis": "H"}]}
         elif self.role == "engineer":
             state.artifacts["experiment_code"] = "print(1)"
+            self.progress("attempt_started", attempt=1)
+            self.progress("attempt_finished", attempt=1, status="success", seconds=4.2, downloading=False)
+            self.progress("unknown_event")  # not shown
         elif self.role == "writer":
             (self.out_dir / "paper.pdf").write_bytes(b"%PDF-1.4 fake")
             state.paper_draft = {"content": {"title": "Fake Paper", "sections": {"abstract": "Abs"}}}
@@ -82,7 +85,7 @@ def test_full_run_exposes_steps_results_and_costs(tmp_path):
 
         paper = c.get(f"/api/v1/results/{pid}/paper").json()["data"]
         assert paper["title"] == "Fake Paper" and paper["reviewConsensus"] == "accepted"
-        assert paper["pdfUrl"].endswith("paper.pdf/download")
+        assert paper["pdfUrl"].endswith("paper.pdf/download?inline=true")
         writing = next(m for m in paper["metrics"] if m["name"] == "Escritura")
         assert writing["score"] == 8
 
@@ -90,12 +93,19 @@ def test_full_run_exposes_steps_results_and_costs(tmp_path):
         assert {"paper.pdf", "experiment.py", "state.json"} <= arts
         dl = c.get(f"/api/v1/results/{pid}/artifacts/paper.pdf/download")
         assert dl.status_code == 200 and dl.content.startswith(b"%PDF")
+        assert dl.headers["content-disposition"].startswith("attachment")
+        # The embedded viewer gets it inline: an attachment inside an iframe is downloaded, not shown.
+        shown = c.get(paper["pdfUrl"])
+        assert shown.status_code == 200 and shown.headers["content-disposition"].startswith("inline")
 
         cost = c.get(f"/api/v1/costs?pipeline_id={pid}").json()["data"]
         assert cost["tokensUsed"] == 7 * 1500
         assert "ideador" in c.get(f"/api/v1/costs/breakdown/{pid}").json()["data"]
         assert len(c.get(f"/api/v1/costs/history?pipeline_id={pid}").json()["data"]) == 1
-        assert c.get(f"/api/v1/pipelines/{pid}/logs").json()["data"]
+        logs = c.get(f"/api/v1/pipelines/{pid}/logs").json()["data"]
+        sandbox = [entry["text"] for entry in logs if entry["agent"] == "Sandbox"]
+        assert sandbox[1:3] == ["Intento 1: ejecutando el script en el sandbox…", "Intento 1: el script terminó en 4s"]
+        assert len(sandbox) == 4  # started, the two attempt lines, finished
         assert len(c.get("/api/v1/swarm/agents").json()["data"]) == 7
         assert c.get("/api/v1/swarm/health").json()["data"]["totalAgents"] == 7
 
@@ -153,6 +163,20 @@ def test_artifact_download_rejects_traversal(tmp_path):
         wait_for(c, pid)
         assert c.get(f"/api/v1/results/{pid}/artifacts/..%2F..%2Fsecret.json/download").status_code == 404
         assert c.get(f"/api/v1/results/{pid}/artifacts/nothing.json/download").status_code == 404
+
+
+def test_cors_origins_replace_the_default_list(tmp_path):
+    def preflight(app, origin):
+        with TestClient(app) as c:
+            r = c.options("/api/v1/pipelines", headers={"Origin": origin, "Access-Control-Request-Method": "GET"})
+            return r.headers.get("access-control-allow-origin")
+
+    assert preflight(make_app(tmp_path), "http://localhost:3000") == "http://localhost:3000"
+    assert preflight(make_app(tmp_path), "http://localhost:3010") is None
+    app = create_app(pipeline_builder=lambda *a: None, jobs_dir=tmp_path / "jobs2",
+                     cors_origins=["http://localhost:3010"])
+    assert preflight(app, "http://localhost:3010") == "http://localhost:3010"
+    assert preflight(app, "http://localhost:3000") is None
 
 
 def test_websocket_streams_events(tmp_path):
@@ -256,6 +280,44 @@ def test_delete_is_permanent(tmp_path):
         assert not (tmp_path / "jobs" / pid).exists()
     with TestClient(make_app(tmp_path)) as c:
         assert c.get("/api/v1/pipelines").json()["data"] == []
+
+
+def test_cli_runs_are_listed_read_only(tmp_path):
+    """Runs started with `kiwis run` (<output>/runs/<name>/state.json) show in the dashboard but are never changed."""
+    import json as _json
+    run = tmp_path / "runs" / "20261213-101500-1"
+    run.mkdir(parents=True)
+    timeline = [{"phase": ph, "step": 0, "status": "success", "duration_seconds": 10.0, "timestamp": 1_800_000_000 + 10 * i}
+                for i, ph in enumerate(["hypothesis", "literature", "experiment_design", "execution"])]
+    timeline.append({"phase": "analysis", "step": 0, "status": "failed", "duration_seconds": 2.0, "timestamp": 1_800_000_050})
+    state = {"research_topic": "fraud detection", "phase": "analysis", "current_step": 4, "hypothesis": "H",
+             "timeline": timeline, "errors": ["analysis broke"], "artifacts": {"experiment_code": "print(1)"}}
+    (run / "state.json").write_text(_json.dumps(state))
+    (run / "paper.tex").write_text("\\documentclass{article}")
+    (tmp_path / "runs" / "empty").mkdir()  # no state.json: ignored
+    (tmp_path / "runs" / "broken").mkdir()
+    (tmp_path / "runs" / "broken" / "state.json").write_text("{not json")
+    before = sorted(p.name for p in run.iterdir())
+
+    with TestClient(make_app(tmp_path)) as c:
+        jobs = c.get("/api/v1/pipelines").json()["data"]
+        assert [j["id"] for j in jobs] == ["cli-20261213-101500-1"]
+        job = jobs[0]
+        assert job["source"] == "cli" and job["name"] == "fraud detection"
+        assert job["status"] == "failed" and job["error"] == "analysis broke" and job["elapsedTime"] == "00:00:42"
+        steps = c.get(f"/api/v1/pipelines/{job['id']}/steps").json()["data"]
+        assert [s["status"] for s in steps] == ["done"] * 4 + ["failed", "waiting", "waiting"]
+        assert steps[0]["justification"] == "H" and steps[3]["codeSnippet"] == "print(1)"
+        assert steps[0]["startTime"] < steps[0]["endTime"] and steps[0]["endTime"].startswith("2027-01-15T08:00:00")
+        assert [a["name"] for a in c.get(f"/api/v1/results/{job['id']}/artifacts").json()["data"]] == ["paper.tex", "state.json"]
+        assert c.delete(f"/api/v1/pipelines/{job['id']}").status_code == 409
+        r = c.post("/api/v1/pipelines/reexecute", json={"pipelineId": job["id"], "stepNum": 5})
+        assert r.status_code == 409
+        assert c.post("/api/v1/storage/cleanup", json={"keepLast": 0}).status_code == 200
+        assert [j["id"] for j in c.get("/api/v1/pipelines").json()["data"]] == ["cli-20261213-101500-1"]  # kept
+
+    assert sorted(p.name for p in run.iterdir()) == before  # nothing written into the run folder
+    assert not (tmp_path / "jobs" / "cli-20261213-101500-1").exists()
 
 
 def test_corrupt_job_file_does_not_block_startup(tmp_path):

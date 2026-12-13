@@ -200,5 +200,5 @@ const statusLabels: Record<string, string> = {
 };
 
 function hexToRgb(hex: string) { const r = parseInt(hex.slice(1, 3), 16); const g = parseInt(hex.slice(3, 5), 16); const b = parseInt(hex.slice(5, 7), 16); return `${r},${g},${b}`; }
-function lighten(hex: string, a: number) { let r = parseInt(hex.slice(1,3),16), g = parseInt(hex.slice(3,5),16), b = parseInt(hex.slice(5,7),16); return `rgb(${Math.min(255,r+a)},${Math.min(255,g+a)},${Math.min(255,b+a)})`; }
-function darken(hex: string, a: number) { let r = Math.max(0,parseInt(hex.slice(1,3),16)-a), g = Math.max(0,parseInt(hex.slice(3,5),16)-a), b = Math.max(0,parseInt(hex.slice(5,7),16)-a); return `rgb(${r},${g},${b})`; }
+function lighten(hex: string, a: number) { const r = parseInt(hex.slice(1,3),16), g = parseInt(hex.slice(3,5),16), b = parseInt(hex.slice(5,7),16); return `rgb(${Math.min(255,r+a)},${Math.min(255,g+a)},${Math.min(255,b+a)})`; }
+function darken(hex: string, a: number) { const r = Math.max(0,parseInt(hex.slice(1,3),16)-a), g = Math.max(0,parseInt(hex.slice(3,5),16)-a), b = Math.max(0,parseInt(hex.slice(5,7),16)-a); return `rgb(${r},${g},${b})`; }

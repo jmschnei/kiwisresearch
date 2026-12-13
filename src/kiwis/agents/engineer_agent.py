@@ -155,19 +155,22 @@ split, print the metrics, the SEED_RESULTS lines and the RESULTS_JSON line (no f
             results.update(status="not_run", error="No sandbox configured.")
             context.artifacts["experiment_code"] = code
         else:
-            result = await self._sandbox.execute_python(code, filename="experiment.py")
+            result = await self._run_script(code, 1)
             attempts = [_attempt_record(1, code, result)]  # every script run, for the dashboard
             good = (code, result, 1) if result.status.name == "SUCCESS" else None  # last run that worked
             while self._bug_count < self._max_debug_iterations:
+                asked = self._asked_flags()
                 problem = self._problem(result)
                 if not problem:
                     break
                 attempts[-1]["problem"] = problem[-3000:]
+                self._report("fixing", attempt=len(attempts), kind=self._problem_kind(result, asked))
                 fixed = await self._debug_and_fix(code, result, problem)
                 if not fixed:
+                    self._report("no_fix", attempt=len(attempts))
                     break
                 code = fixed
-                result = await self._sandbox.execute_python(code, filename="experiment.py")
+                result = await self._run_script(code, len(attempts) + 1)
                 attempts.append(_attempt_record(len(attempts) + 1, code, result))
                 if result.status.name == "SUCCESS":
                     good = (code, result, len(attempts))
@@ -175,6 +178,7 @@ split, print the metrics, the SEED_RESULTS lines and the RESULTS_JSON line (no f
             if result.status.name != "SUCCESS" and good is not None:
                 # an improvement request (real data, distinct methods, seeds) broke a script that worked: keep that one
                 code, result, used = good
+                self._report("kept_earlier_run", attempt=used)
                 results["kept_earlier_run"] = ("A later fix attempt failed; the results come from the last run that "
                                                "completed successfully.")
             attempts[used - 1]["used"] = True
@@ -200,6 +204,29 @@ split, print the metrics, the SEED_RESULTS lines and the RESULTS_JSON line (no f
         )
         return self.output
 
+    async def _run_script(self, code: str, attempt: int):
+        """Run the script in the sandbox, reporting the start and the outcome of this attempt."""
+        self._report("attempt_started", attempt=attempt)
+        result = await self._sandbox.execute_python(code, filename="experiment.py")
+        lines = (result.stdout or "").strip().splitlines()
+        self._report("attempt_finished", attempt=attempt, status=result.status.name.lower(),
+                     seconds=round(result.execution_time_seconds, 1),
+                     downloading=bool(lines) and lines[-1].startswith("downloading "))
+        return result
+
+    _ASKED = {"_asked_for_real_data": "real_data", "_asked_for_distinct_methods": "identical_methods",
+              "_asked_for_sane_metrics": "implausible_metrics", "_asked_for_seeds": "seeds"}
+
+    def _asked_flags(self) -> dict:
+        return {flag: getattr(self, flag, False) for flag in self._ASKED}
+
+    def _problem_kind(self, result, before: dict) -> str:
+        """Which check ``_problem`` raised: the run's status if it failed, else the check whose flag it just set."""
+        if result.status.name != "SUCCESS":
+            return result.status.name.lower()
+        return next((kind for flag, kind in self._ASKED.items() if getattr(self, flag, False) and not before[flag]),
+                    "other")
+
     async def _find_datasets(self, context: AgentContext, plan: dict) -> str:
         """Search public catalogues for real datasets (internet access only) and return the prompt block listing the
         verified ones; they are also recorded in ``execution_results["dataset_candidates"]``."""
@@ -215,6 +242,7 @@ split, print the metrics, the SEED_RESULTS lines and the RESULTS_JSON line (no f
             logger.warning("dataset discovery failed: %s", exc)
             return ""
         self._candidates = list(candidates)
+        self._report("datasets_found", count=len(self._candidates), names=list(names or []))
         context.execution_results["dataset_candidates"] = [
             {"name": c.name, "source": c.source, "url": c.url, "rows": c.rows, "columns": len(c.columns),
              "matched": c.matched}

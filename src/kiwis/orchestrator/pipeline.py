@@ -148,7 +148,8 @@ class ResearchPipeline:
         return self._state
 
     def add_listener(self, callback: Callable[[dict], None]) -> None:
-        """Register a sync callback receiving step events (step_started/finished/failed/skipped)."""
+        """Register a sync callback receiving step events (step_started/finished/failed/skipped, and step_progress with
+        an agent's ``event`` from inside a step)."""
         self._listeners.append(callback)
 
     def _emit(self, event_type: str, **data) -> None:
@@ -322,7 +323,10 @@ class ResearchPipeline:
 
     async def _run_agent(self, role: str, state: PipelineState, key: Optional[str] = None):
         """Create the agent for ``role``, run it and record its output in the state under ``key`` (default: role)."""
-        output = await self._agent(role).execute(state)
+        agent = self._agent(role)
+        phase = state.phase
+        agent.progress = lambda event, **data: self._emit("step_progress", phase=phase, event=event, **data)
+        output = await agent.execute(state)
         state.step_outputs[key or role] = output.to_dict()
         return output
 

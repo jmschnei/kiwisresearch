@@ -71,7 +71,7 @@ hypothesis was not tested, and the reviewer judges the paper with that fact.
 
 ### ResearchPipeline (`orchestrator/pipeline.py`)
 Seven nodes sorted topologically; each node retries with exponential backoff and records its attempts in the
-timeline. The pipeline emits events (step started / finished / failed / skipped, review rounds) to listeners — the
+timeline. The pipeline emits events (step started / finished / failed / skipped, progress inside a step, review rounds) to listeners — the
 API turns them into WebSocket messages — and can pause before the next step and re-run a single phase.
 
 ### AgentFactory (`orchestrator/agent_factory.py`)

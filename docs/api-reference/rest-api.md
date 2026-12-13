@@ -20,7 +20,7 @@ app = create_app(settings)   # also accepts a custom pipeline builder and jobs d
 
   Error codes: `HTTP_404`, `HTTP_409` (e.g. re-running a step of a running job), `VALIDATION_ERROR` (422),
   `UPSTREAM_ERROR` (502, arXiv unreachable).
-- CORS allows the Vite dev servers (`localhost:3000`, `localhost:5173`).
+- CORS allows the Vite dev servers (`localhost:3000`, `localhost:5173`); `kiwis serve --cors-origin` replaces that list.
 
 ## Jobs
 
@@ -28,6 +28,14 @@ A dashboard research run is a **job** (`p-<8 hex>`), stored in `<paths.output>/j
 steps, logs and usage; `state.json`; the run's files). Jobs are restored when the server starts; a job that was
 running is marked failed and its steps can be re-run. Finished jobs can be cleaned up automatically
 (`retention.*`) or on demand.
+
+Runs started with `kiwis run` (`<paths.output>/runs/<name>/` with a `state.json`) are listed too, as read-only jobs
+`cli-<name>` with `"source": "cli"`: their steps come from the state's timeline, and the dashboard never writes into
+their folder. Deleting one or re-running its steps answers 409, and retention and cleanup skip them. Their token
+counts are 0, because `kiwis run` does not save its usage.
+
+While a step runs, agents report progress (`step_progress` pipeline events). The engineer reports the dataset search,
+each script run and its outcome, and why it asks for a fix. `JobManager` turns these into `log_entry` lines.
 
 `JobManager` (`api/jobs.py`) builds a per-job copy of the settings from the request:
 
@@ -91,7 +99,7 @@ running is marked failed and its steps can be re-run. Finished jobs can be clean
 | `POST /results/{id}/reproduce` | Re-run the experiment in a fresh sandbox in the background (202); 409 while the job or another re-run is running, or without a script |
 | `GET /results/{id}/review` | Review rounds with scores per criterion, weaknesses, required changes and the decision |
 | `GET /results/{id}/artifacts` | Files of the job (`.pdf`, `.tex`, `.bib`, `.py`, `.csv`, `.json`, `.md`, images) |
-| `GET /results/{id}/artifacts/{artifactId}/download` | Download one file |
+| `GET /results/{id}/artifacts/{artifactId}/download` | Download one file; `?inline=true` lets the browser show it (the paper's `pdfUrl` uses it) |
 
 `GET /results/{id}/experiment` is computed from the saved state with the pipeline's own functions:
 

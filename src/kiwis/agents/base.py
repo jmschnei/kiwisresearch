@@ -8,7 +8,7 @@ import uuid
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 
 class AgentState(str, Enum):
@@ -75,6 +75,8 @@ class BaseAgent(ABC):
         self.name = name or f"{self.ROLE}-agent"
         self.state = AgentState.PENDING
         self.output: Optional[AgentOutput] = None
+        # Set by the pipeline: progress(event, **data) reports what happens inside a long step (e.g. each script run)
+        self.progress: Optional[Callable[..., None]] = None
 
     @abstractmethod
     async def execute(self, context: AgentContext) -> AgentOutput:
@@ -84,6 +86,15 @@ class BaseAgent(ABC):
     def _get_system_prompt(self) -> str:
         """Default system prompt. Override in subclasses."""
         return f"You are a specialized {self.ROLE} agent in the Kiwis Research system.\n{self.DESCRIPTION}"
+
+    def _report(self, event: str, **data) -> None:
+        """Tell the pipeline's listeners about progress inside this step; a broken listener never stops the agent."""
+        if self.progress is None:
+            return
+        try:
+            self.progress(event, **data)
+        except Exception:  # noqa: BLE001
+            logging.getLogger(f"kiwis.agent.{self.name}").exception("progress listener failed")
 
     def _log_event(self, event: str, details: dict | None = None):
         """Log an agent event through the standard logging module (``kiwis.agent.<name>``)."""

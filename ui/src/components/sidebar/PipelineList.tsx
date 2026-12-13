@@ -53,7 +53,7 @@ export const PipelineList: React.FC<Props> = ({ pipelines, activeId, onSelect })
             </div>
             <ProgressBar progress={p.progress} color={STATUS_BADGE[p.status].bar} height={4} showLabel />
             <div className="flex items-center justify-between mt-2.5 text-[10px] text-gray-600 terminal-font">
-              <span>{p.tokensUsed} tok</span>
+              <span>{p.source === 'cli' ? <span title="Lanzada desde la terminal (kiwis run): solo lectura en el panel">terminal</span> : `${p.tokensUsed} tok`}</span>
               <span>{p.elapsedTime}</span>
             </div>
           </div>
