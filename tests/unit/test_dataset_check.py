@@ -134,7 +134,7 @@ def test_dataset_facts_come_from_the_loaded_candidate_and_the_printed_sizes():
     assert (facts["rows"], facts["columns"]) == (284807, 31)
     assert facts["splits"] == {"training": 16000, "validation": 2000, "test": 2000}
     note = facts_note(FRAUD)
-    assert "284,807 rows and 31 columns" in note and "used 20,000 of them" in note
+    assert "284,807 rows and 31 columns" in note and "used a random subset of 20,000 of them" in note
     assert "labelled it \"Jeffrey-Verdiere/Creditcard" in note
     assert dataset_facts({**FRAUD, "data_sources": ["synthetic"]}) == {} and facts_note({}) == ""
 
@@ -168,3 +168,14 @@ def test_writer_and_reviewer_get_the_dataset_facts():
     block, facts = WriterAgent._results_block(state), ReviewerAgent._facts(state)
     for text in (block, facts):
         assert "DATASET FACTS" in text and "Data actually used: creditcard (OpenML id 1597)" in text
+
+
+def test_a_shape_printed_after_subsampling_is_the_subset_not_the_dataset():
+    """Fraud run of 2026-12-15: the script printed the shape after df.sample(20000), and the paper said the dataset
+    has 20,000 rows. The dataset is the candidate's 284,807 rows; 20,000 is the subset the run used."""
+    from kiwis.papers.dataset_check import dataset_facts, facts_note
+    results = {**FRAUD, "stdout": "Dataset shape: (20000, 31)\n"}
+    facts = dataset_facts(results)
+    assert (facts["rows"], facts["used_rows"], facts["columns"]) == (284807, 20000, 31)
+    assert "The dataset has 284,807 rows and 31 columns; the experiment used a random subset of 20,000 of them." \
+        in facts_note(results)

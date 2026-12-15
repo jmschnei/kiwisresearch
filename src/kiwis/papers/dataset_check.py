@@ -173,7 +173,12 @@ def dataset_facts(results: dict) -> dict:
                      rows=candidate.get("rows"), columns=candidate.get("columns"))
     stdout = results.get("stdout") or ""
     if shape := _SHAPE.search(stdout):
-        facts["rows"], facts["columns"] = int(shape.group(1)), int(shape.group(2))
+        rows, columns = int(shape.group(1)), int(shape.group(2))
+        if facts.get("rows") and rows < facts["rows"]:
+            facts["used_rows"] = rows  # printed after subsampling: the dataset is larger than what the run used
+        else:
+            facts["rows"] = rows
+        facts["columns"] = columns
     for name, n in _SPLIT.findall(stdout):
         facts["splits"].setdefault(_SPLIT_NAMES[name.lower()], int(n))
     return facts if (facts.get("name") or facts.get("rows") or facts["splits"]) else {}
@@ -186,13 +191,12 @@ def _facts_sentence(facts: dict) -> str:
         parts.append(f"The dataset has {_fmt(facts['rows'])} rows"
                      + (f" and {facts['columns']} columns" if facts.get("columns") else ""))
     splits = facts.get("splits") or {}
-    if splits:
-        used = sum(splits.values())
-        detail = ", ".join(f"{_fmt(n)} for {'testing' if k == 'test' else k}" for k, n in splits.items())
-        if facts.get("rows") and used < facts["rows"]:
-            parts.append(f"the experiment used {_fmt(used)} of them ({detail})")
-        else:
-            parts.append(f"the experiment split it into {detail}")
+    detail = ", ".join(f"{_fmt(n)} for {'testing' if k == 'test' else k}" for k, n in splits.items())
+    used = facts.get("used_rows") or sum(splits.values())
+    if used and facts.get("rows") and used < facts["rows"]:
+        parts.append(f"the experiment used a random subset of {_fmt(used)} of them" + (f" ({detail})" if detail else ""))
+    elif detail:
+        parts.append(f"the experiment split it into {detail}")
     if not parts:
         return ""
     text = "; ".join(parts) + "."
@@ -234,7 +238,7 @@ def _known_sizes(facts: dict) -> list[int]:
     if facts.get("columns"):
         known.append(facts["columns"] - 1)  # features without the label
     splits = list((facts.get("splits") or {}).values())
-    known += splits + [sum(splits)] + [a + b for i, a in enumerate(splits) for b in splits[i + 1:]]
+    known += [facts.get("used_rows")] + splits + [sum(splits)] + [a + b for i, a in enumerate(splits) for b in splits[i + 1:]]
     return [int(n) for n in known if n]
 
 

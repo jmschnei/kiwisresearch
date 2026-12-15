@@ -64,7 +64,7 @@ dataset"); the engineer then uses a real, verified one (ESOL), and the writer wo
 | `dataset_mismatch(hypothesis, results)` | `(named, used)` when they differ |
 | `mismatch_note(hypothesis, results)` | Instruction for the writer |
 | `fix_dataset_mentions(paper, hypothesis, results)` | Replace the wrong name in the sections that describe this experiment (abstract, method, experiments, results, …); returns `{section, replaced, with, count}` per section |
-| `dataset_facts(results)` | `{name, url, rows, columns, label, splits}` of the data used: name and URL of the verified candidate it loaded (so a wrong repository in the script's `DATA_SOURCE` label does not reach the paper), size from the printed `shape`, splits from lines such as `Train set size: 16000`; `{}` for synthetic or unknown data |
+| `dataset_facts(results)` | `{name, url, rows, columns, used_rows, label, splits}` of the data used: name and URL of the verified candidate it loaded (so a wrong repository in the script's `DATA_SOURCE` label does not reach the paper), size from the printed `shape` (a shape smaller than the candidate is the subset the run used, `used_rows`), splits from lines such as `Train set size: 16000`; `{}` for synthetic or unknown data |
 | `facts_note(results)` | The facts as a prompt block for the writer and the reviewer |
 | `fix_dataset_facts(paper, results)` | In the abstract and the experiment sections: replace names of verified datasets the run did not load, and sentences stating a dataset size (rows, samples, transactions, features, columns…) that is not within 1% of a measured one, with the measured sizes; class-specific counts ("492 fraudulent transactions") are not checked. Returns `{section, replaced, with, count}` |
 
