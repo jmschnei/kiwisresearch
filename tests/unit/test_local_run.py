@@ -774,3 +774,13 @@ def test_implausible_metrics_are_flagged():
                                   "test_auc_baseline_lof": 0.62, "test_mae_proposed": 1.0, "test_f1_rf": 0.93})
     assert len(issues) == 2 and "NEGATED" in issues[0] and "derived from it" in issues[1]
     assert implausible_metrics({"test_accuracy_proposed": 0.97, "test_auc_proposed": 0.45}) == []
+
+
+def test_encoder_errors_get_the_exact_fix():
+    """Intrusion run of 2026-12-15: the fixes oscillated between unknown test categories and
+    OrdinalEncoder(handle_unknown='ignore'), which does not exist, for all four attempts."""
+    from kiwis.agents.engineer_agent import error_hints
+    for error in ("ValueError: Found unknown categories ['efs', 'pop_2'] in column 1 during transform",
+                  "InvalidParameterError: The 'handle_unknown' parameter of OrdinalEncoder must be a str among "
+                  "{'use_encoded_value', 'error'}. Got 'ignore' instead."):
+        assert any("unknown_value=-1" in h and "does NOT accept" in h for h in error_hints(error))

@@ -531,6 +531,10 @@ Return the COMPLETE corrected script in ONE fenced python code block."""
 # Known errors of generated experiment scripts and the fix that works; the model alone tended to repeat the same
 # error for every attempt (real runs: string labels, categorical columns, MNIST over the memory limit).
 _ERROR_HINTS = [
+    (re.compile(r"Found unknown categor(?:y|ies)|'handle_unknown' parameter of OrdinalEncoder", re.IGNORECASE),
+     "The test split holds categories the training split never saw. Exactly: "
+     "`OrdinalEncoder(handle_unknown='use_encoded_value', unknown_value=-1)` (OrdinalEncoder does NOT accept "
+     "handle_unknown='ignore') or `OneHotEncoder(handle_unknown='ignore')`; use the same encoder for every method."),
     (re.compile(r"pos_label=.* is not a valid label|Mix of label input types|Unknown label type", re.IGNORECASE),
      "The target holds strings (e.g. 'bad'/'good'): encode it to integers before training, e.g. "
      "`y = LabelEncoder().fit_transform(df[target])` (for a binary task 1 = the positive/minority class)."),

@@ -157,7 +157,7 @@ They are recorded in `execution_results["dataset_candidates"]` / `["dataset_sear
 ### Run → check → fix loop
 
 After every run `_problem()` decides what still has to be fixed, and the model gets the script, the output and that
-problem (with hints for known errors, `error_hints`: string targets or features, rare classes, missing values, a
+problem (with hints for known errors, `error_hints`: string targets or features, categories unseen in training, rare classes, missing values, a
 filter that kept no rows, missing packages...). Up to `max_debug_iterations` (3) fixes:
 
 | Problem | When |
