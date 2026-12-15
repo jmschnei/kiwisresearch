@@ -834,3 +834,5 @@ def test_accuracy_only_and_split_mismatch_hints():
     assert "reports only accuracy" in problem and "test_f1_proposed" in problem
     hints = error_hints("ValueError: Found input variables with inconsistent numbers of samples: [200, 600]")
     assert any("SAME split" in h for h in hints)
+    hints = error_hints("TypeError: BaggingClassifier.__init__() got an unexpected keyword argument 'base_estimator'")
+    assert any("estimator=" in h for h in hints)

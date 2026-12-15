@@ -573,6 +573,9 @@ Return the COMPLETE corrected script in ONE fenced python code block."""
 # Known errors of generated experiment scripts and the fix that works; the model alone tended to repeat the same
 # error for every attempt (real runs: string labels, categorical columns, MNIST over the memory limit).
 _ERROR_HINTS = [
+    (re.compile(r"unexpected keyword argument 'base_estimator'"),
+     "This scikit-learn version renamed base_estimator to estimator: BaggingClassifier(estimator=...), "
+     "AdaBoostClassifier(estimator=...)."),
     (re.compile(r"inconsistent numbers of samples", re.IGNORECASE),
      "Labels and predictions come from different splits (e.g. y_test of size 200 against predictions or scores "
      "computed on X_train of size 600). Predict and score on the SAME split whose labels you pass: "
