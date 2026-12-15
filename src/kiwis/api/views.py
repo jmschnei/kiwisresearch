@@ -215,7 +215,7 @@ def experiment_view(job: Job) -> dict:
     and the automatic corrections applied to the analysis and the paper."""
     from ..agents.data_analyst_agent import (has_results, hypothesis_outcome, identical_variants, metric_roles,
                                              proposed_copies)
-    from ..agents.engineer_agent import implausible_metrics
+    from ..agents.engineer_agent import constant_methods, implausible_metrics, majority_averages
     from ..agents.statistics import is_run_setting, seeds_vary
     from ..papers.dataset_check import dataset_mismatch, used_candidate, used_dataset
 
@@ -291,6 +291,14 @@ def experiment_view(job: Job) -> dict:
             warnings.append({"code": "proposed_copies", "detail": ", ".join(copies)})
         for issue in implausible_metrics(metrics):
             warnings.append({"code": "implausible", "detail": issue})
+        if constant := constant_methods(runs):
+            warnings.append({"code": "constant_method", "detail": ", ".join(constant)})
+        if averages := majority_averages(state.artifacts.get("experiment_code") or ""):
+            warnings.append({"code": "majority_average", "detail": ", ".join(averages)})
+    if families := sorted({m.get("family", "") for m in
+                           ((state.paper_draft or {}).get("content") or {}).get("method_mismatches") or []
+                           if isinstance(m, dict)}):
+        warnings.append({"code": "method_mismatch", "detail": ", ".join(families)})
     if results.get("kept_earlier_run"):
         warnings.append({"code": "kept_earlier_run"})
 

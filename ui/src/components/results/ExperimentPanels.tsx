@@ -32,6 +32,9 @@ const WARNING_TEXT: Record<ExperimentWarningCode, { title: string; text: string;
   proposed_copies: { title: 'El método propuesto copia a un baseline', text: 'El método propuesto obtuvo exactamente los mismos resultados que otro método.', severe: true },
   implausible: { title: 'Métrica implausible', text: 'Un valor apunta a un error en el código más que a un resultado.', severe: true },
   kept_earlier_run: { title: 'Se conservó una ejecución anterior', text: 'Un intento posterior de mejora falló; los resultados son los del último script que funcionó.' },
+  constant_method: { title: 'Método constante entre semillas', text: 'Un método dio exactamente el mismo valor en todas las semillas mientras los demás varían: ignora la semilla o predice siempre la misma clase.', severe: true },
+  majority_average: { title: 'Promedio dominado por la clase mayoritaria', text: "El script promedia F1/precisión/recall con 'weighted' o 'micro': con datos desbalanceados un modelo que nunca acierta la clase positiva obtiene un valor alto.", severe: true },
+  method_mismatch: { title: 'El artículo describe otro modelo', text: 'El artículo atribuye al experimento modelos que el código no usa (normalmente los del plan, no los que se ejecutaron).', severe: true },
 };
 
 const ROLE: Record<string, { label: string; variant: Variant; border: string }> = {

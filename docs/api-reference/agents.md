@@ -167,6 +167,8 @@ filter that kept no rows, missing packages...). Up to `max_debug_iterations` (3)
 | All methods gave identical results | Twice: the message explains that rescaling or reweighting features does not change a tree model; the second one adds that the previous change did not change any result |
 | Implausible metrics (`implausible_metrics`) | Once: ROC-AUC < 0.4 (inverted anomaly scores), accuracy/F1/AUC exactly 1.0 (label leakage) |
 | Fewer than 3 seeds, or seeds that change nothing | Once |
+| F1/precision/recall averaged with `'weighted'` or `'micro'` (`majority_averages`, read from the code) | Once: binary targets use `average='binary'`, several classes `'macro'` |
+| One method has the same value in every seed while the others vary (`constant_methods`) | Once: the method ignores the seed or predicts a single class |
 
 If a later fix breaks a script that had worked, the last successful run is kept (`kept_earlier_run`).
 
@@ -245,7 +247,10 @@ Writes the paper as JSON (`title`, `abstract`, `sections`, …) and turns it int
    actually used (`fix_dataset_mentions`), and in the experiment sections the names of verified datasets the run did not
    load and sentences stating a dataset size the run did not measure are replaced (`fix_dataset_facts`); both go to
    `dataset_fixes`.
-5. **Citations** — the model's bibliography is discarded; citations to unknown keys are removed and the affected
+5. **Models** — the prompt lists the models the code really trains (`papers.method_check.models_note`); model
+   families the paper attributes to the experiment but the code never uses (typically the plan's LightGBM when the
+   script used a random forest) are recorded in `method_mismatches` and passed to the reviewer as ground truth.
+6. **Citations** — the model's bibliography is discarded; citations to unknown keys are removed and the affected
    sentences reworded (`papers.references.check_citations`, `citation_report`).
 
 Then it writes `paper.tex`, `paper_draft.json`, a versioned copy `paper_v<n>.tex` / `paper_draft_v<n>.json`,
@@ -262,7 +267,7 @@ required changes and returns a revised paper with `revision_notes`. An unparseab
 
 An adversarial NeurIPS/ICML-style review over five criteria (methodology, novelty, reproducibility, writing,
 ethics). Besides the paper it receives the **facts** of the experiment (results or their absence, ranking, statistics,
-verdict, data used and its measured sizes) so it can catch a paper that contradicts them, a report of **cited claims checked against the
+verdict, data used and its measured sizes, the models in the code and any method mismatch) so it can catch a paper that contradicts them, a report of **cited claims checked against the
 abstracts** of the cited papers (`papers.citation_verifier`), and the previous round's required changes.
 
 Review JSON: `overall_verdict`, `strengths`, `weaknesses` (`category`, `severity` fatal/major/minor, `description`, …),

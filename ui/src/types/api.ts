@@ -62,7 +62,8 @@ export interface ExperimentMetric {
 
 export type ExperimentWarningCode =
   | 'failed' | 'synthetic' | 'no_source' | 'single_run' | 'identical_seeds'
-  | 'identical_methods' | 'proposed_copies' | 'implausible' | 'kept_earlier_run';
+  | 'identical_methods' | 'proposed_copies' | 'implausible' | 'kept_earlier_run'
+  | 'constant_method' | 'majority_average' | 'method_mismatch';
 
 export interface ExperimentAttempt {
   attempt: number;

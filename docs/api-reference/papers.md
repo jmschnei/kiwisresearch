@@ -68,6 +68,18 @@ dataset"); the engineer then uses a real, verified one (ESOL), and the writer wo
 | `facts_note(results)` | The facts as a prompt block for the writer and the reviewer |
 | `fix_dataset_facts(paper, results)` | In the abstract and the experiment sections: replace names of verified datasets the run did not load, and sentences stating a dataset size (rows, samples, transactions, features, columns…) that is not within 1% of a measured one, with the measured sizes; class-specific counts ("492 fraudulent transactions") are not checked. Returns `{section, replaced, with, count}` |
 
+## `method_check.py`
+
+Plans name models the sandbox does not have (LightGBM, XGBoost, deep networks); the engineer implements the closest
+available equivalent, but the writer would describe the plan.
+
+| Function | Description |
+|----------|-------------|
+| `code_models(code)` | scikit-learn estimators the script instantiates, plus the classes it defines |
+| `models_note(code)` | Prompt line for the writer and the reviewer |
+| `method_mismatches(paper, code)` | Model families (`FAMILIES`) named in the abstract or the method/experiment/results sections that the code never uses: `{family, section, sentence}`. Sentences with a citation, about other work ("recent studies have proposed …") or saying the model was replaced or not available are skipped |
+| `mismatch_facts(mismatches)` | The mismatches as ground truth for the reviewer |
+
 ## `latex_text.py`
 
 `escape_prose(text)` escapes `_`, `%`, `&`, `#` in prose (a bare `_` breaks the whole PDF, `%` silently comments out
