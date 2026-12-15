@@ -122,7 +122,7 @@ nothing else."""
         self.state = AgentState.RUNNING
         self._bug_count = 0
         self._asked_for_real_data = False
-        self._asked_for_distinct_methods = False
+        self._asked_for_distinct_methods = 0
         self._asked_for_seeds = False
         self._asked_for_sane_metrics = False
         self._candidates = []
@@ -224,7 +224,7 @@ split, print the metrics, the SEED_RESULTS lines and the RESULTS_JSON line (no f
         """Which check ``_problem`` raised: the run's status if it failed, else the check whose flag it just set."""
         if result.status.name != "SUCCESS":
             return result.status.name.lower()
-        return next((kind for flag, kind in self._ASKED.items() if getattr(self, flag, False) and not before[flag]),
+        return next((kind for flag, kind in self._ASKED.items() if getattr(self, flag, False) != before[flag]),
                     "other")
 
     async def _find_datasets(self, context: AgentContext, plan: dict) -> str:
@@ -384,25 +384,38 @@ split, print the metrics, the SEED_RESULTS lines and the RESULTS_JSON line (no f
                 "seeds 0-4 and print one `SEED_RESULTS: {\"seed\": s, <metric>: value, ...}` line (json.dumps) per seed, "
                 "with the same metric names, then RESULTS_JSON with the means. Keep it fast (smaller models if needed).")
 
+    MAX_DISTINCT_REQUESTS = 2
+    _SAME_COMPUTATION_HINTS = (
+        "Typical causes: the option that distinguishes the methods is never used, the same model object or the same "
+        "predictions are reused for all of them, or the step that differs is skipped. Note that tree models (random "
+        "forest, gradient boosting, LightGBM, decision trees) give EXACTLY the same predictions after rescaling, "
+        "standardising or multiplying features by positive weights, or any other monotonic per-feature transform: "
+        "such a change does not make a different method. The proposed method must change what the model learns from "
+        "(new derived features, a selected subset, different inputs) or the model itself.")
+
     def _identical_problem(self, result) -> str | None:
-        """Once: every method got exactly the same metrics, so the comparison is void (a real tie on every metric is
-        very unlikely; usually the variant setting is ignored or the same predictions are reused)."""
+        """At most MAX_DISTINCT_REQUESTS times: every method got exactly the same metrics, so the comparison is void (a
+        real tie on every metric is very unlikely; usually the variant setting is ignored or the same predictions are
+        reused). The second request says that the previous fix changed nothing."""
         from .data_analyst_agent import identical_variants, proposed_copies
-        if self._asked_for_distinct_methods:
+        asked = int(self._asked_for_distinct_methods)
+        if asked >= self.MAX_DISTINCT_REQUESTS:
             return None
         metrics = self._final_metrics(result.stdout)[0]
         kinds, copies = identical_variants(metrics), proposed_copies(metrics)
         if not kinds and not copies:
             return None
-        self._asked_for_distinct_methods = True
+        self._asked_for_distinct_methods = asked + 1
         shown = ", ".join(f"{k} = {v:.6g}" for k, v in list(metrics.items())[:8])
         what = (f"every method got exactly the same result on every metric ({', '.join(kinds)})" if kinds else
                 f"the proposed method got exactly the same results as {', '.join(copies)} on every metric")
+        again = ("" if not asked else
+                 "This was already pointed out and the previous change did NOT change a single result: whatever it "
+                 "changed does not affect the predictions. Do not repeat it; change the computation itself. ")
         return (f"The script ran, but {what} ({shown}). The methods compared are effectively the same computation. "
-                "Typical causes: the option that distinguishes the methods is never used, the same model object or the "
-                "same predictions are reused for all of them, or the step that differs is skipped. Make each method "
-                "really implement what the hypothesis compares, and report only metrics that fit the task (e.g. no "
-                "accuracy for a continuous regression target).")
+                + again + self._SAME_COMPUTATION_HINTS + " Make each method really implement what the hypothesis "
+                "compares, and report only metrics that fit the task (e.g. no accuracy for a continuous regression "
+                "target).")
 
     async def _debug_and_fix(self, code: str, result, problem: str = "") -> str | None:
         """Ask for a corrected script given the problem; None if the model returns no code."""

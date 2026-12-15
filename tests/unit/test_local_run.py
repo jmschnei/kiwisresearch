@@ -603,7 +603,7 @@ def test_identical_variants_detection():
     assert "neither supports" not in metric_ranking({"mae_a": 0.4, "mae_b": 0.5})
 
 
-def test_engineer_asks_once_when_all_methods_are_identical():
+def test_engineer_asks_twice_when_all_methods_are_identical():
     from kiwis.agents.engineer_agent import EngineerAgent
     from kiwis.execution.sandbox import ExecutionResult, ExecutionStatus
     from kiwis.orchestrator.pipeline import PipelineState
@@ -621,7 +621,10 @@ def test_engineer_asks_once_when_all_methods_are_identical():
 
     llm, sandbox, state = _Coder(), Same(), PipelineState(research_topic="t")
     asyncio.run(EngineerAgent(llm_provider=llm, model_config=ModelConfig(model_name="m"), sandbox=sandbox).execute(state))
-    assert sandbox.runs == 2 and "exactly the same result" in llm.prompts[1]  # one request, then the tie is accepted
+    # two requests (the second says the first change did nothing), then the tie is accepted
+    assert sandbox.runs == 3 and "exactly the same result" in llm.prompts[1]
+    assert "did NOT change a single result" not in llm.prompts[1] and "did NOT change a single result" in llm.prompts[2]
+    assert "monotonic per-feature transform" in llm.prompts[1]  # rescaling features does not change a tree model
     assert state.execution_results["metrics"] == {"mae_proposed": 0.61, "mae_baseline": 0.61}
 
 
