@@ -341,12 +341,23 @@ split, print the metrics, the SEED_RESULTS lines and the RESULTS_JSON line (no f
                     "one in the plan or the closest public equivalent for this hypothesis (keep the synthetic fallback "
                     "only for a failed download).")
         return (self._identical_problem(result) or self._implausible_problem(result) or self._seeds_problem(result)
-                or self._averaging_problem(code) or self._constant_method_problem(result))
+                or self._averaging_problem(code, result) or self._constant_method_problem(result))
 
-    def _averaging_problem(self, code: str) -> str | None:
-        """Once: F1/precision/recall averaged with 'weighted' or 'micro' (see ``majority_averages``)."""
+    def _averaging_problem(self, code: str, result=None) -> str | None:
+        """Once: F1/precision/recall averaged with 'weighted' or 'micro' (see ``majority_averages``), or accuracy as
+        the only metric."""
+        if self._asked_for_class_metrics:
+            return None
+        if result is not None and accuracy_only(self._final_metrics(result.stdout)[0]):
+            self._asked_for_class_metrics = True
+            return ("The script ran, but it reports only accuracy. On imbalanced data (fraud, attacks, anomalies, rare "
+                    "diseases) a model that always predicts the majority class gets an accuracy close to 1. Also "
+                    "report the F1 of the positive/minority class (average='binary', label 1 = the positive class; "
+                    "average='macro' for several classes) and, if the model gives scores, ROC-AUC, for every method "
+                    "and in SEED_RESULTS and RESULTS_JSON, named like the accuracy metrics "
+                    "(test_f1_proposed, test_f1_baseline_...).")
         found = majority_averages(code)
-        if self._asked_for_class_metrics or not found:
+        if not found:
             return None
         self._asked_for_class_metrics = True
         return (f"The script ran, but it averages classification metrics with {', '.join(found)}. On imbalanced data "
@@ -562,6 +573,10 @@ Return the COMPLETE corrected script in ONE fenced python code block."""
 # Known errors of generated experiment scripts and the fix that works; the model alone tended to repeat the same
 # error for every attempt (real runs: string labels, categorical columns, MNIST over the memory limit).
 _ERROR_HINTS = [
+    (re.compile(r"inconsistent numbers of samples", re.IGNORECASE),
+     "Labels and predictions come from different splits (e.g. y_test of size 200 against predictions or scores "
+     "computed on X_train of size 600). Predict and score on the SAME split whose labels you pass: "
+     "metric(y_test, model.predict(X_test)); recompute both inside the seed loop after the split of that seed."),
     (re.compile(r"Found unknown categor(?:y|ies)|'handle_unknown' parameter of OrdinalEncoder", re.IGNORECASE),
      "The test split holds categories the training split never saw. Exactly: "
      "`OrdinalEncoder(handle_unknown='use_encoded_value', unknown_value=-1)` (OrdinalEncoder does NOT accept "
@@ -614,6 +629,15 @@ def majority_averages(code: str) -> list[str]:
     are dominated by the majority class (fraud run: a baseline that always predicted "no fraud" got weighted F1
     0.997)."""
     return sorted({f"average='{m}'" for m in _MAJORITY_AVERAGE.findall(code or "")})
+
+
+def accuracy_only(metrics: dict) -> bool:
+    """The run's only comparable metric kind is accuracy (fraud run of 2026-12-15: accuracy 0.9988 with 0.17 %
+    fraud, which a model that never predicts fraud also reaches)."""
+    from .data_analyst_agent import _metric_groups
+    groups = _metric_groups(metrics)
+    kinds = {kind for kind, _ in groups}
+    return kinds in ({"accuracy"}, {"acc"}) and all(len(v) >= 2 for v in groups.values())  # methods compared
 
 
 def constant_methods(runs: list[dict]) -> list[str]:

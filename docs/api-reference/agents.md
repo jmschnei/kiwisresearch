@@ -157,7 +157,7 @@ They are recorded in `execution_results["dataset_candidates"]` / `["dataset_sear
 ### Run → check → fix loop
 
 After every run `_problem()` decides what still has to be fixed, and the model gets the script, the output and that
-problem (with hints for known errors, `error_hints`: string targets or features, categories unseen in training, rare classes, missing values, a
+problem (with hints for known errors, `error_hints`: string targets or features, categories unseen in training, labels and predictions from different splits, rare classes, missing values, a
 filter that kept no rows, missing packages...). Up to `max_debug_iterations` (3) fixes:
 
 | Problem | When |
@@ -167,7 +167,7 @@ filter that kept no rows, missing packages...). Up to `max_debug_iterations` (3)
 | All methods gave identical results | Twice: the message explains that rescaling or reweighting features does not change a tree model; the second one adds that the previous change did not change any result |
 | Implausible metrics (`implausible_metrics`) | Once: ROC-AUC < 0.4 (inverted anomaly scores), accuracy/F1/AUC exactly 1.0 (label leakage) |
 | Fewer than 3 seeds, or seeds that change nothing | Once |
-| F1/precision/recall averaged with `'weighted'` or `'micro'` (`majority_averages`, read from the code) | Once: binary targets use `average='binary'`, several classes `'macro'` |
+| Accuracy as the only metric (`accuracy_only`), or F1/precision/recall averaged with `'weighted'` or `'micro'` (`majority_averages`, read from the code) | Once: report the positive class's F1 (`average='binary'`; `'macro'` for several classes) |
 | One method has the same value in every seed while the others vary (`constant_methods`) | Once: the method ignores the seed or predicts a single class |
 
 If a later fix breaks a script that had worked, the last successful run is kept (`kept_earlier_run`).

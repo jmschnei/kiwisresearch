@@ -817,3 +817,20 @@ def test_engineer_asks_for_class_metrics_and_seeded_methods():
     second = agent._problem(ok, code)
     assert "test_f1_baseline got exactly the same value in every seed" in second and "np.unique(y_pred)" in second
     assert agent._problem(ok, code) is None  # each asked once
+
+
+def test_accuracy_only_and_split_mismatch_hints():
+    """Fraud run of 2026-12-15 reported only accuracy (0.9988 with 0.17 % fraud); the intrusion run compared y_test
+    (200) with predictions on X_train (600) in all four attempts."""
+    from kiwis.agents.engineer_agent import EngineerAgent, accuracy_only, error_hints
+    from kiwis.execution.sandbox import ExecutionResult, ExecutionStatus
+    assert accuracy_only({"test_accuracy_proposed": 0.9988, "test_accuracy_baseline_rf": 0.9987})
+    assert not accuracy_only({"test_accuracy_proposed": 0.99, "test_f1_proposed": 0.8})
+    assert not accuracy_only({"test_mae_proposed": 0.4})
+    agent = EngineerAgent()
+    agent._asked_for_class_metrics = False
+    stdout = 'RESULTS_JSON: {"test_accuracy_proposed": 0.9988, "test_accuracy_baseline_rf": 0.9987}'
+    problem = agent._averaging_problem("", ExecutionResult(status=ExecutionStatus.SUCCESS, stdout=stdout))
+    assert "reports only accuracy" in problem and "test_f1_proposed" in problem
+    hints = error_hints("ValueError: Found input variables with inconsistent numbers of samples: [200, 600]")
+    assert any("SAME split" in h for h in hints)
