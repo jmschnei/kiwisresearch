@@ -57,3 +57,24 @@ def test_analyst_corrects_its_conclusions():
     asyncio.run(DataAnalystAgent(llm_provider=LLM(), model_config=ModelConfig(model_name="m")).execute(state))
     assert state.analysis["conclusions"] == ["The proposed method is worse than RF on MAE (0.8492 vs 0.8227, lower is better)."]
     assert state.analysis["corrected_conclusions"][0]["original"].startswith("The proposed method outperforms RF")
+
+
+def test_analyst_no_variance_claim_is_rewritten_when_the_seeds_vary():
+    """Fraud run of 2026-12-13: both methods got the same F1 in every seed (std 0.24 across seeds); the analyst wrote
+    "there is no variance", which confuses a tie between the methods with a lack of variance."""
+    from kiwis.agents.data_analyst_agent import (fix_variance_claims, hypothesis_outcome, same_in_every_seed,
+                                                 statistics_note)
+    from kiwis.agents.statistics import summarize
+    runs = [{"test_f1_proposed": v, "test_f1_baseline": v} for v in (0.4, 0.4, 0.75, 0.86, 0.33)]  # as parsed
+    results = {"status": "success", "per_seed": runs, "metric_stats": summarize(runs)}
+    assert same_in_every_seed(runs)
+    assert "What is zero is the DIFFERENCE" in statistics_note(results)
+    outcome = hypothesis_outcome({"test_f1_proposed": 0.548, "test_f1_baseline": 0.548}, "", runs)
+    assert "same value in each of the 5 seeds" in outcome["detail"] and "p = 1" not in outcome["detail"]
+    items, fixes = fix_variance_claims(["There is no variance in the results.", "Only one dataset was used."], results)
+    assert items[0].startswith("The results vary across the 5 seeds (std 0.24)") and items[1] == "Only one dataset was used."
+    assert fixes[0]["original"] == "There is no variance in the results."
+    # really constant seeds: the claim is true and stays
+    flat = [{"f1_proposed": 0.5, "f1_baseline": 0.5} for _ in range(5)]
+    assert fix_variance_claims(["There is no variance."], {"per_seed": flat, "metric_stats": summarize(flat)})[1] == []
+    assert not same_in_every_seed(flat)

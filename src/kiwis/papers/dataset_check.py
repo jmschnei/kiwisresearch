@@ -140,3 +140,159 @@ def fix_dataset_mentions(paper: dict, hypothesis: str, results: dict) -> list[di
         if any(name.lower().startswith(s) for s in EXPERIMENT_SECTIONS):
             paper["sections"][name] = fix(text, name)
     return fixes
+
+
+# ---- dataset facts: name and sizes of the data the experiment really used ------------------------------------------
+
+_SHAPE = re.compile(r"(?i)shape\W{0,4}\(\s*(\d+)\s*,\s*(\d+)\s*\)")
+_SPLIT = re.compile(r"(?im)^\W*(?:x_)?(train(?:ing)?|val(?:id(?:ation)?)?|dev|test(?:ing)?)(?:[ _]?(?:set|split|data))?"
+                    r"(?:[ _]?(?:size|samples|rows|shape))?\s*[:=]\s*\(?\s*(\d+)")
+_SPLIT_NAMES = {"train": "training", "training": "training", "val": "validation", "valid": "validation",
+                "validation": "validation", "dev": "validation", "test": "test", "testing": "test"}
+
+
+def _fmt(n: int) -> str:
+    return f"{n:,}"
+
+
+def dataset_facts(results: dict) -> dict:
+    """What is known about the data the experiment used: {"name", "url", "rows", "columns", "label", "splits"}.
+    The name and URL come from the verified candidate it loaded (``used_candidate``), so a wrong label in the
+    script's DATA_SOURCE line ("Jeffrey-Verdiere/Creditcard (OpenML id 1597)") does not reach the paper; the size from
+    the shape the script printed, else the candidate's; the splits from lines such as ``Train set size: 16000``.
+    Empty for synthetic or unknown data."""
+    sources = results.get("data_sources") or []
+    if not sources or "synthetic" in sources[0].lower():
+        return {}
+    facts: dict = {"label": sources[0], "splits": {}}
+    chosen = used_candidate(results)
+    candidate = next((c for c in results.get("dataset_candidates") or []
+                      if isinstance(c, dict) and c.get("name") == chosen), None)
+    if candidate:
+        facts.update(name=re.sub(r",\s*version \d+\)", ")", candidate["name"]), url=candidate.get("url"),
+                     rows=candidate.get("rows"), columns=candidate.get("columns"))
+    stdout = results.get("stdout") or ""
+    if shape := _SHAPE.search(stdout):
+        facts["rows"], facts["columns"] = int(shape.group(1)), int(shape.group(2))
+    for name, n in _SPLIT.findall(stdout):
+        facts["splits"].setdefault(_SPLIT_NAMES[name.lower()], int(n))
+    return facts if (facts.get("name") or facts.get("rows") or facts["splits"]) else {}
+
+
+def _facts_sentence(facts: dict) -> str:
+    """One sentence stating the dataset's size and the split sizes, from ``dataset_facts``."""
+    parts = []
+    if facts.get("rows"):
+        parts.append(f"The dataset has {_fmt(facts['rows'])} rows"
+                     + (f" and {facts['columns']} columns" if facts.get("columns") else ""))
+    splits = facts.get("splits") or {}
+    if splits:
+        used = sum(splits.values())
+        detail = ", ".join(f"{_fmt(n)} for {'testing' if k == 'test' else k}" for k, n in splits.items())
+        if facts.get("rows") and used < facts["rows"]:
+            parts.append(f"the experiment used {_fmt(used)} of them ({detail})")
+        else:
+            parts.append(f"the experiment split it into {detail}")
+    if not parts:
+        return ""
+    text = "; ".join(parts) + "."
+    return text[0].upper() + text[1:]
+
+
+def facts_note(results: dict) -> str:
+    """A fact block for the writer and the reviewer: the dataset's exact name and its measured sizes."""
+    facts = dataset_facts(results)
+    if not facts:
+        return ""
+    name = facts.get("name")
+    lines = ["DATASET FACTS (measured from the run; the ONLY dataset name and sizes you may write):"]
+    if name:
+        lines.append(f"- Name: {name}" + (f", {facts['url']}" if facts.get("url") else "")
+                     + (f" (the script labelled it \"{facts['label']}\": use the name above)"
+                        if name.split(" (")[0].lower() != facts["label"].split(" (")[0].strip().lower() else ""))
+    if sentence := _facts_sentence(facts):
+        lines.append("- " + sentence)
+    lines.append("Do not write any other number of rows, samples, transactions, features or columns.")
+    return "\n".join(lines)
+
+
+_SIZE_NOUN = (r"rows|samples|instances|records|transactions|examples|observations|entries|data\s+points|"
+              r"features|columns|variables|attributes|predictors")
+_SIZE_ADJ = r"(?:total|numerical|numeric|input|anonymi[sz]ed|raw|original|labell?ed|tabular|credit\s+card|pca)"
+_SIZE_CLAIM = re.compile(r"(?<![\w.,])(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*(k|thousand|million|m)?\s+"
+                         rf"(?:{_SIZE_ADJ}\s+){{0,2}}(?:{_SIZE_NOUN})\b", re.I)
+_SENTENCE_END = re.compile(r"(?<=[.!?])(?=\s)")  # zero-width: joining the pieces gives the text back
+
+
+def _claimed(number: str, scale: str) -> float:
+    value = float(number.replace(",", ""))
+    return value * {"k": 1e3, "thousand": 1e3, "m": 1e6, "million": 1e6}.get((scale or "").lower(), 1)
+
+
+def _known_sizes(facts: dict) -> list[int]:
+    known = [facts.get("rows"), facts.get("columns")]
+    if facts.get("columns"):
+        known.append(facts["columns"] - 1)  # features without the label
+    splits = list((facts.get("splits") or {}).values())
+    known += splits + [sum(splits)] + [a + b for i, a in enumerate(splits) for b in splits[i + 1:]]
+    return [int(n) for n in known if n]
+
+
+def fix_dataset_facts(paper: dict, results: dict) -> list[dict]:
+    """In the abstract and the sections about this experiment (in place): replace the names of verified datasets the
+    experiment did NOT load (and a wrong repository in the script's label) with the one it loaded, and replace
+    sentences that state a dataset size the run did not measure ("300,000 transactions with 24 features") with the
+    measured sizes. Returns [{"section", "replaced", "with", "count"}], like ``fix_dataset_mentions``."""
+    facts = dataset_facts(results)
+    if not facts:
+        return []
+    fixes: list[dict] = []
+    name = facts.get("name")
+    short = name.split(" (")[0] if name else None
+    wrong = []
+    if short:
+        for c in results.get("dataset_candidates") or []:
+            repo = str(c.get("name", "") if isinstance(c, dict) else "").split(" (")[0]
+            if "/" in repo and repo.lower() != short.lower():
+                wrong.append(repo)
+        label_repo = facts["label"].split(" (")[0].strip()
+        if "/" in label_repo and short.lower() not in label_repo.lower():
+            wrong.append(label_repo)
+    names = (re.compile(r"(?<![\w/-])(?:" + "|".join(re.escape(w) for w in sorted(set(wrong), key=len, reverse=True))
+                        + r")(?![\w/-])", re.I) if wrong else None)
+    known = _known_sizes(facts)
+    sentence = _facts_sentence(facts)
+
+    def bad_size(text: str) -> str | None:
+        for m in _SIZE_CLAIM.finditer(text):
+            value = _claimed(m.group(1), m.group(2))
+            if value >= 2 and not any(abs(value - k) <= 0.01 * k for k in known):
+                return m.group(0)
+        return None
+
+    def fix(text: str, where: str) -> str:
+        if not isinstance(text, str):
+            return text
+        if names:
+            text, count = names.subn(lambda m: (fixes.append({"section": where, "replaced": m.group(0),
+                                                              "with": short, "count": 1}) or short), text)
+        if not (known and sentence):
+            return text
+        out, stated = [], sentence in text
+        for s in _SENTENCE_END.split(text):
+            claim = bad_size(s) if s.strip() else None
+            if claim:
+                fixes.append({"section": where, "replaced": s.strip(), "with": "" if stated else sentence,
+                              "count": 1})
+                lead = s[:len(s) - len(s.lstrip())]
+                out.append("" if stated else lead + sentence)
+                stated = True
+            else:
+                out.append(s)
+        return "".join(out)
+
+    paper["abstract"] = fix(paper.get("abstract", ""), "abstract")
+    for section, text in list((paper.get("sections") or {}).items()):
+        if any(section.lower().startswith(s) for s in EXPERIMENT_SECTIONS):
+            paper["sections"][section] = fix(text, section)
+    return fixes

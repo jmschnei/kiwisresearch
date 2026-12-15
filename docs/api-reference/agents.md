@@ -164,7 +164,7 @@ filter that kept no rows, missing packages...). Up to `max_debug_iterations` (3)
 |---------|------|
 | The run failed | Error, timeout (`timeout_hint` says whether the script stopped before the data loaded — a slow download: use `fetch`, or, if a `fetch` download was still running, keep the same call because it resumes — or while training, from what it printed) |
 | Synthetic data although internet is available | Once; the message differs if the real data loaded but later code failed, if the download failed, or if verified datasets exist |
-| All methods gave identical results | Once |
+| All methods gave identical results | Twice: the message explains that rescaling or reweighting features does not change a tree model; the second one adds that the previous change did not change any result |
 | Implausible metrics (`implausible_metrics`) | Once: ROC-AUC < 0.4 (inverted anomaly scores), accuracy/F1/AUC exactly 1.0 (label leakage) |
 | Fewer than 3 seeds, or seeds that change nothing | Once |
 
@@ -192,9 +192,12 @@ If a later fix breaks a script that had worked, the last successful run is kept 
 Without results (`has_results` is false) it writes an honest "no results" analysis without calling the model.
 Otherwise it gives the model computed facts — the **ranking** of methods per metric (`metric_ranking`), the
 **statistics** over the seeds (`statistics_note`), the **hypothesis verdict** (`hypothesis_verdict_note`) and the
-data actually used (`data_source_note`) — and asks for conclusions, limitations and recommendations using only those
-numbers. Comparison sentences contradicted by the numbers they quote are rewritten (`comparison_check`) and listed in
-`analysis["corrected_conclusions"]`.
+data actually used (`data_source_note`: the verified dataset the script loaded, not the script's own label) — and asks for conclusions, limitations and recommendations using only those
+numbers. Comparison sentences contradicted by the numbers they quote are rewritten (`comparison_check`), and
+conclusions or limitations that claim "no variance" while the seeds do vary are rewritten (`fix_variance_claims`: a tie
+between the methods in every seed is not a lack of variance). Both are listed in `analysis["corrected_conclusions"]`.
+When both methods got the same value in every seed, `hypothesis_outcome` reports that instead of a t-test with p = 1,
+and `statistics_note` says that the seeds vary but the difference between the methods is zero.
 
 `analysis`: `results_available`, `statistical_summary`, `conclusions`, `corrected_conclusions`, `limitations`,
 `recommendations`, `visualization_code`, `analysis_raw`.
@@ -208,6 +211,8 @@ numbers. Comparison sentences contradicted by the numbers they quote are rewritt
 | `metric_roles(metrics, hypothesis)` | Per metric: `kind`, `lowerIsBetter`, `role` (`proposed` / `baseline` / `ablation`), `best` |
 | `identical_variants(metrics)` | Metric kinds where every method has the same value |
 | `proposed_copies(metrics)` | Methods whose results equal the proposed method's |
+| `same_in_every_seed(runs)` | The seeds vary, but in every seed all methods got the same value |
+| `fix_variance_claims(items, results)` | Rewrites "no variance" statements when the seeds vary; returns `(items, [{original, corrected}])` |
 | `metric_ranking`, `statistics_note`, `hypothesis_verdict_note`, `data_source_note` | The computed facts as prompt text |
 
 Verdicts: `supported`, `not_significant` (better on average, p ≥ 0.05), `not_supported`, `mixed`, `inconclusive`.
@@ -235,8 +240,11 @@ Writes the paper as JSON (`title`, `abstract`, `sections`, …) and turns it int
 2. **Results table** built from the measured metrics (`_results_tables`), never from the model.
 3. **Hypothesis claims** — sentences presenting the hypothesis as a finding when the computed verdict does not support
    it are replaced (`paper_draft.content.hypothesis_fixes`).
-4. **Dataset names** — the dataset named by the hypothesis is replaced by the one actually used
-   (`papers.dataset_check.fix_dataset_mentions` → `dataset_fixes`).
+4. **Dataset names and sizes** — the prompt carries the measured dataset facts (`papers.dataset_check.facts_note`:
+   name, URL, rows and columns, split sizes). Afterwards the dataset named by the hypothesis is replaced by the one
+   actually used (`fix_dataset_mentions`), and in the experiment sections the names of verified datasets the run did not
+   load and sentences stating a dataset size the run did not measure are replaced (`fix_dataset_facts`); both go to
+   `dataset_fixes`.
 5. **Citations** — the model's bibliography is discarded; citations to unknown keys are removed and the affected
    sentences reworded (`papers.references.check_citations`, `citation_report`).
 
@@ -254,7 +262,7 @@ required changes and returns a revised paper with `revision_notes`. An unparseab
 
 An adversarial NeurIPS/ICML-style review over five criteria (methodology, novelty, reproducibility, writing,
 ethics). Besides the paper it receives the **facts** of the experiment (results or their absence, ranking, statistics,
-verdict, data used) so it can catch a paper that contradicts them, a report of **cited claims checked against the
+verdict, data used and its measured sizes) so it can catch a paper that contradicts them, a report of **cited claims checked against the
 abstracts** of the cited papers (`papers.citation_verifier`), and the previous round's required changes.
 
 Review JSON: `overall_verdict`, `strengths`, `weaknesses` (`category`, `severity` fatal/major/minor, `description`, …),
