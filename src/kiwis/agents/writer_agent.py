@@ -150,7 +150,11 @@ Ensure the narrative is coherent and compelling.
         paper_data["tables"] = self._results_tables(context)  # numbers in tables come from the run, never the model
         paper_data["hypothesis_fixes"] = self._fix_hypothesis_claims(paper_data, context)
         from ..papers.dataset_check import fix_dataset_mentions
+        from ..papers.dataset_check import fix_dataset_facts
         paper_data["dataset_fixes"] = fix_dataset_mentions(paper_data, context.hypothesis, context.execution_results)
+        paper_data["dataset_fixes"] += fix_dataset_facts(paper_data, context.execution_results)
+        from ..papers.method_check import method_mismatches
+        paper_data["method_mismatches"] = method_mismatches(paper_data, context.artifacts.get("experiment_code") or "")
 
         # Only real references may be cited: drop invented keys, keep a report
         paper_data.pop("bibliography_entries", None)  # never trust an LLM-written bibliography
@@ -296,7 +300,8 @@ Ensure the narrative is coherent and compelling.
     @staticmethod
     def _results_block(context: AgentContext) -> str:
         """What the experiment really produced. Without results, the paper must say so instead of inventing them."""
-        from ..papers.dataset_check import mismatch_note
+        from ..papers.dataset_check import facts_note, mismatch_note
+        from ..papers.method_check import models_note
         from .data_analyst_agent import (data_source_note, has_results, hypothesis_verdict_note, metric_ranking,
                                          statistics_note)
         results, analysis = context.execution_results, context.analysis
@@ -313,7 +318,9 @@ Ensure the narrative is coherent and compelling.
                 f"{hypothesis_verdict_note(metrics, context.hypothesis, results.get('per_seed'))}\n\n"
                 f"Analysis and Conclusions:\n{json.dumps(analysis.get('conclusions', []), indent=2, default=str)[:1000]}\n"
                 f"Limitations:\n{json.dumps(analysis.get('limitations', []), indent=2, default=str)[:600]}\n"
-                f"{data_source_note(results)}\n{mismatch_note(context.hypothesis, results)}").rstrip()
+                f"{data_source_note(results)}\n{facts_note(results)}\n"
+                f"{models_note(context.artifacts.get('experiment_code') or '')}\n"
+                f"{mismatch_note(context.hypothesis, results)}").rstrip()
 
     @staticmethod
     def _references_block(references: list[dict]) -> str:

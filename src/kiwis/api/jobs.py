@@ -59,6 +59,8 @@ FIX_REASONS = {
     "identical_methods": "todos los métodos dieron exactamente el mismo resultado",
     "implausible_metrics": "hay métricas inverosímiles",
     "seeds": "faltan semillas o todas dan lo mismo",
+    "majority_average": "las métricas se promedian de forma que domina la clase mayoritaria",
+    "constant_method": "un método da exactamente lo mismo en todas las semillas",
 }
 
 

@@ -110,7 +110,7 @@ each script run and its outcome, and why it asks for a fix. `JobManager` turns t
 | `metrics` | Rows `{name, mean, std, n, kind, lowerIsBetter, role, best}`; printed run settings such as `seed` are left out |
 | `perSeed` | The per-seed values |
 | `data` | `sources`, `used`, `chosen` (the verified candidate loaded), `inferred`, `synthetic`, `candidates`, `searchNames`, `network`, `mismatch` |
-| `warnings` | Codes: `failed`, `synthetic`, `no_source`, `single_run`, `identical_seeds`, `identical_methods`, `proposed_copies`, `implausible`, `kept_earlier_run` (with `detail`) |
+| `warnings` | Codes: `failed`, `synthetic`, `no_source`, `single_run`, `identical_seeds`, `identical_methods`, `proposed_copies`, `implausible`, `kept_earlier_run`, `constant_method`, `majority_average`, `method_mismatch` (with `detail`) |
 | `analysis` | `conclusions`, `limitations`, `recommendations` |
 | `attempts` | Every script run (code, status, output, problem sent to the fix, which run was used) |
 | `corrections` | Automatic corrections: `conclusions`, `hypothesisClaims`, `datasetNames`, `citations` (`before` / `after`) |

@@ -139,6 +139,11 @@ def hypothesis_outcome(metrics: dict, hypothesis: str = "", runs: list | None = 
             # the seed changed nothing: one run repeated, no variance to test against
             detail += f"; the {len(a_vals)} seeds gave identical results, so no significance test was possible"
             test = None
+        elif test is not None and all(math.isclose(x, y, rel_tol=1e-9, abs_tol=1e-12) for x, y in zip(a_vals, b_vals)):
+            # the seeds vary, but both methods got the same value in every seed: a t-test (p = 1) says nothing here
+            detail += (f"; both methods got the same value in each of the {len(a_vals)} seeds (the seeds themselves "
+                       "vary), so no test can tell them apart")
+            test = None
         wins = None
         if test is not None:
             tested = True
@@ -227,8 +232,52 @@ def statistics_note(results: dict) -> str:
                 "or the models, so this is effectively a single run, with no variance and no significance test. Say so "
                 "and do not claim statistical significance.")
     lines = [f"- {name}: {s['mean']:.4g} ± {s['std']:.2g} (n = {s['n']})" for name, s in stats.items()]
-    return (f"Statistics over {n} seeds (computed from the per-seed results; authoritative; mean ± sample std):\n"
+    text = (f"Statistics over {n} seeds (computed from the per-seed results; authoritative; mean ± sample std):\n"
             + "\n".join(lines))
+    if same_in_every_seed(results.get("per_seed") or []):
+        text += ("\nThe results DO vary across the seeds (std above). What is zero is the DIFFERENCE between the "
+                 "methods: they got the same value in every seed. Never write that there is no variance or no "
+                 "variability; write that the methods could not be told apart.")
+    return text
+
+
+def same_in_every_seed(runs: list[dict]) -> bool:
+    """True when, in every seed, all methods got exactly the same value on every compared metric (per-seed version
+    of ``identical_variants``), while the seeds themselves differ."""
+    from .statistics import MIN_SEEDS, seeds_vary
+    if len(runs) < MIN_SEEDS or not seeds_vary(runs):
+        return False
+    return all(identical_variants({k: v for k, v in r.items() if k != "seed"}) for r in runs)
+
+
+_NO_VARIANCE = re.compile(r"\b(?:no|zero|without|lack of|absence of)\s+(?:\w+\s+)?(?:variance|variability|variation)\b"
+                          r"|\bvariance\s+(?:is|was|of)\s+(?:zero|0)\b", re.I)
+
+
+def fix_variance_claims(items: list, results: dict) -> tuple[list, list[dict]]:
+    """Rewrite analyst statements that claim there is no variance when the per-seed results do vary (the analyst
+    confuses "the methods tie in every seed" with "no variance"). Returns (items, [{"original", "corrected"}])."""
+    stats = results.get("metric_stats") or {}
+    from .statistics import seeds_vary
+    if not stats or not seeds_vary(results.get("per_seed") or []):
+        return items, []
+    n = max(s["n"] for s in stats.values())
+    stds = sorted(s["std"] for s in stats.values())
+    spread = f"std {stds[0]:.2g}" if stds[0] == stds[-1] else f"std {stds[0]:.2g} to {stds[-1]:.2g}"
+    if same_in_every_seed(results.get("per_seed") or []):
+        fixed = (f"The results vary across the {n} seeds ({spread}), but the methods got the same value in every "
+                 "seed, so the experiment cannot tell them apart and no significance test is meaningful.")
+    else:
+        fixed = f"The results vary across the {n} seeds ({spread})."
+    out, corrections = [], []
+    for item in items:
+        if isinstance(item, str) and _NO_VARIANCE.search(item):
+            corrections.append({"original": item, "corrected": fixed})
+            if fixed not in out:
+                out.append(fixed)
+        else:
+            out.append(item)
+    return out, corrections
 
 
 def metric_ranking(metrics: dict) -> str:
@@ -257,9 +306,12 @@ def metric_ranking(metrics: dict) -> str:
 
 def data_source_note(results: dict) -> str:
     """The data the experiment really used, as the script reported it (``DATA_SOURCE:`` lines)."""
+    from ..papers.dataset_check import dataset_facts
     sources = results.get("data_sources") or []
     if sources:
-        note = "Data actually used (reported by the experiment script): " + "; ".join(sources) + "."
+        name = dataset_facts(results).get("name")
+        note = ("Data actually used: " + name + " (the verified dataset the script loaded)." if name else
+                "Data actually used (reported by the experiment script): " + "; ".join(sources) + ".")
         if any("synthetic" in s.lower() for s in sources):
             note += " Synthetic data cannot show real-world performance: state this as a limitation."
         return note + " Describe the data exactly like this in the Experiments section; do not name other datasets."
@@ -388,6 +440,11 @@ Optionally include Python visualization code that reads results.json."""
         from .comparison_check import check_conclusions
         conclusions = data.get("conclusions", [])
         conclusions, corrected = check_conclusions(conclusions if isinstance(conclusions, list) else [conclusions])
+        limitations = data.get("limitations", [])
+        limitations = limitations if isinstance(limitations, list) else [limitations]
+        conclusions, fixed_c = fix_variance_claims(conclusions, results)
+        limitations, fixed_l = fix_variance_claims(limitations, results)
+        corrected = list(corrected) + fixed_c + fixed_l
 
         analysis_output = {
             "results_available": True,
@@ -395,7 +452,7 @@ Optionally include Python visualization code that reads results.json."""
             "statistical_summary": data.get("statistical_summary", {}),
             "conclusions": conclusions,
             "corrected_conclusions": corrected,
-            "limitations": data.get("limitations", []),
+            "limitations": limitations,
             "recommendations": data.get("recommendations", []),
             "visualization_code": viz_code_match.group(1) if viz_code_match else None,
         }

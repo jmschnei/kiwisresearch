@@ -180,8 +180,13 @@ Provide a thorough, rigorous review covering ALL criteria. Be specific about wha
             facts = "The experiment produced NO results."
         else:
             metrics = results.get("metrics") or {}
-            from ..papers.dataset_check import mismatch_note
-            facts = "\n".join(filter(None, (data_source_note(results), mismatch_note(context.hypothesis, results),
+            from ..papers.dataset_check import facts_note, mismatch_note
+            from ..papers.method_check import mismatch_facts, models_note
+            code = context.artifacts.get("experiment_code") or ""
+            mismatches = ((context.paper_draft or {}).get("content") or {}).get("method_mismatches") or []
+            facts = "\n".join(filter(None, (data_source_note(results), facts_note(results), models_note(code),
+                                            mismatch_facts(mismatches),
+                                            mismatch_note(context.hypothesis, results),
                                             metric_ranking(metrics), statistics_note(results),
                                             hypothesis_verdict_note(metrics, context.hypothesis, results.get("per_seed")))))
         return ("=== GROUND TRUTH (from the experiment run, not from the paper) ===\n" + facts.strip() + "\n"

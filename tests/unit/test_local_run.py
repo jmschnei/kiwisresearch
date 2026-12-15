@@ -603,7 +603,7 @@ def test_identical_variants_detection():
     assert "neither supports" not in metric_ranking({"mae_a": 0.4, "mae_b": 0.5})
 
 
-def test_engineer_asks_once_when_all_methods_are_identical():
+def test_engineer_asks_twice_when_all_methods_are_identical():
     from kiwis.agents.engineer_agent import EngineerAgent
     from kiwis.execution.sandbox import ExecutionResult, ExecutionStatus
     from kiwis.orchestrator.pipeline import PipelineState
@@ -621,7 +621,10 @@ def test_engineer_asks_once_when_all_methods_are_identical():
 
     llm, sandbox, state = _Coder(), Same(), PipelineState(research_topic="t")
     asyncio.run(EngineerAgent(llm_provider=llm, model_config=ModelConfig(model_name="m"), sandbox=sandbox).execute(state))
-    assert sandbox.runs == 2 and "exactly the same result" in llm.prompts[1]  # one request, then the tie is accepted
+    # two requests (the second says the first change did nothing), then the tie is accepted
+    assert sandbox.runs == 3 and "exactly the same result" in llm.prompts[1]
+    assert "did NOT change a single result" not in llm.prompts[1] and "did NOT change a single result" in llm.prompts[2]
+    assert "monotonic per-feature transform" in llm.prompts[1]  # rescaling features does not change a tree model
     assert state.execution_results["metrics"] == {"mae_proposed": 0.61, "mae_baseline": 0.61}
 
 
@@ -771,3 +774,65 @@ def test_implausible_metrics_are_flagged():
                                   "test_auc_baseline_lof": 0.62, "test_mae_proposed": 1.0, "test_f1_rf": 0.93})
     assert len(issues) == 2 and "NEGATED" in issues[0] and "derived from it" in issues[1]
     assert implausible_metrics({"test_accuracy_proposed": 0.97, "test_auc_proposed": 0.45}) == []
+
+
+def test_encoder_errors_get_the_exact_fix():
+    """Intrusion run of 2026-12-15: the fixes oscillated between unknown test categories and
+    OrdinalEncoder(handle_unknown='ignore'), which does not exist, for all four attempts."""
+    from kiwis.agents.engineer_agent import error_hints
+    for error in ("ValueError: Found unknown categories ['efs', 'pop_2'] in column 1 during transform",
+                  "InvalidParameterError: The 'handle_unknown' parameter of OrdinalEncoder must be a str among "
+                  "{'use_encoded_value', 'error'}. Got 'ignore' instead."):
+        assert any("unknown_value=-1" in h and "does NOT accept" in h for h in error_hints(error))
+
+
+def test_majority_averages_and_constant_methods():
+    """Fraud run of 2026-12-15: weighted F1 0.997 for a baseline that always predicted "no fraud", the same value in
+    every seed while the proposed method varied."""
+    from kiwis.agents.engineer_agent import constant_methods, majority_averages
+    code = ("f1 = f1_score(y_test, y_pred, average='weighted')\n"
+            "p, r, f, _ = precision_recall_fscore_support(y_test, model.predict(X_test), average=\"micro\")\n"
+            "ok = f1_score(y_test, y_pred, average='macro'); ok2 = f1_score(y_test, y_pred)")
+    assert majority_averages(code) == ["average='micro'", "average='weighted'"]
+    assert majority_averages("f1_score(y, p)") == []
+    runs = [{"test_f1_proposed": v, "test_f1_baseline": 0.997} for v in (0.9984, 0.9982, 0.9986, 0.9992, 0.9982)]
+    assert constant_methods(runs) == ["test_f1_baseline"]
+    assert constant_methods([{"a": 1.0, "b": 2.0}] * 5) == []  # nothing varies: the seeds check handles that
+    assert constant_methods(runs[:2]) == []
+
+
+def test_engineer_asks_for_class_metrics_and_seeded_methods():
+    from kiwis.agents.engineer_agent import EngineerAgent
+    from kiwis.execution.sandbox import ExecutionResult, ExecutionStatus
+    agent = EngineerAgent()
+    agent._asked_for_distinct_methods, agent._asked_for_seeds = 0, False
+    agent._asked_for_sane_metrics = agent._asked_for_class_metrics = agent._asked_for_seeded_methods = False
+    agent._asked_for_real_data = False  # offline agent (no sandbox): no real-data request anyway
+    stdout = "".join(f'SEED_RESULTS: {{"seed": {i}, "test_f1_proposed": {0.8 + i / 100}, "test_f1_baseline": 0.5}}\n'
+                     for i in range(5)) + 'RESULTS_JSON: {"test_f1_proposed": 0.82, "test_f1_baseline": 0.5}'
+    ok = ExecutionResult(status=ExecutionStatus.SUCCESS, stdout=stdout)
+    code = "f1_score(y_test, pred, average='weighted')"
+    first = agent._problem(ok, code)
+    assert "average='weighted'" in first and "average='binary'" in first
+    second = agent._problem(ok, code)
+    assert "test_f1_baseline got exactly the same value in every seed" in second and "np.unique(y_pred)" in second
+    assert agent._problem(ok, code) is None  # each asked once
+
+
+def test_accuracy_only_and_split_mismatch_hints():
+    """Fraud run of 2026-12-15 reported only accuracy (0.9988 with 0.17 % fraud); the intrusion run compared y_test
+    (200) with predictions on X_train (600) in all four attempts."""
+    from kiwis.agents.engineer_agent import EngineerAgent, accuracy_only, error_hints
+    from kiwis.execution.sandbox import ExecutionResult, ExecutionStatus
+    assert accuracy_only({"test_accuracy_proposed": 0.9988, "test_accuracy_baseline_rf": 0.9987})
+    assert not accuracy_only({"test_accuracy_proposed": 0.99, "test_f1_proposed": 0.8})
+    assert not accuracy_only({"test_mae_proposed": 0.4})
+    agent = EngineerAgent()
+    agent._asked_for_class_metrics = False
+    stdout = 'RESULTS_JSON: {"test_accuracy_proposed": 0.9988, "test_accuracy_baseline_rf": 0.9987}'
+    problem = agent._averaging_problem("", ExecutionResult(status=ExecutionStatus.SUCCESS, stdout=stdout))
+    assert "reports only accuracy" in problem and "test_f1_proposed" in problem
+    hints = error_hints("ValueError: Found input variables with inconsistent numbers of samples: [200, 600]")
+    assert any("SAME split" in h for h in hints)
+    hints = error_hints("TypeError: BaggingClassifier.__init__() got an unexpected keyword argument 'base_estimator'")
+    assert any("estimator=" in h for h in hints)

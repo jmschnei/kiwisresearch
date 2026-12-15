@@ -77,7 +77,7 @@ def test_engineer_stores_seed_statistics_and_asks_for_seeds_once():
     from kiwis.models.base import ChatMessage, ModelConfig
     from kiwis.orchestrator.pipeline import PipelineState
 
-    seeded = "".join(f'SEED_RESULTS: {json.dumps({"seed": i, "mae_proposed": 0.5 + i / 100, "mae_baseline": 0.6})}\n'
+    seeded = "".join(f'SEED_RESULTS: {json.dumps({"seed": i, "mae_proposed": 0.5 + i / 100, "mae_baseline": 0.6 + i / 200})}\n'
                      for i in range(3)) + 'RESULTS_JSON: {"mae_proposed": 0.99, "mae_baseline": 0.6}'
 
     class Box:
