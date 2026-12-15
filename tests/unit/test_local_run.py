@@ -784,3 +784,36 @@ def test_encoder_errors_get_the_exact_fix():
                   "InvalidParameterError: The 'handle_unknown' parameter of OrdinalEncoder must be a str among "
                   "{'use_encoded_value', 'error'}. Got 'ignore' instead."):
         assert any("unknown_value=-1" in h and "does NOT accept" in h for h in error_hints(error))
+
+
+def test_majority_averages_and_constant_methods():
+    """Fraud run of 2026-12-15: weighted F1 0.997 for a baseline that always predicted "no fraud", the same value in
+    every seed while the proposed method varied."""
+    from kiwis.agents.engineer_agent import constant_methods, majority_averages
+    code = ("f1 = f1_score(y_test, y_pred, average='weighted')\n"
+            "p, r, f, _ = precision_recall_fscore_support(y_test, model.predict(X_test), average=\"micro\")\n"
+            "ok = f1_score(y_test, y_pred, average='macro'); ok2 = f1_score(y_test, y_pred)")
+    assert majority_averages(code) == ["average='micro'", "average='weighted'"]
+    assert majority_averages("f1_score(y, p)") == []
+    runs = [{"test_f1_proposed": v, "test_f1_baseline": 0.997} for v in (0.9984, 0.9982, 0.9986, 0.9992, 0.9982)]
+    assert constant_methods(runs) == ["test_f1_baseline"]
+    assert constant_methods([{"a": 1.0, "b": 2.0}] * 5) == []  # nothing varies: the seeds check handles that
+    assert constant_methods(runs[:2]) == []
+
+
+def test_engineer_asks_for_class_metrics_and_seeded_methods():
+    from kiwis.agents.engineer_agent import EngineerAgent
+    from kiwis.execution.sandbox import ExecutionResult, ExecutionStatus
+    agent = EngineerAgent()
+    agent._asked_for_distinct_methods, agent._asked_for_seeds = 0, False
+    agent._asked_for_sane_metrics = agent._asked_for_class_metrics = agent._asked_for_seeded_methods = False
+    agent._asked_for_real_data = False  # offline agent (no sandbox): no real-data request anyway
+    stdout = "".join(f'SEED_RESULTS: {{"seed": {i}, "test_f1_proposed": {0.8 + i / 100}, "test_f1_baseline": 0.5}}\n'
+                     for i in range(5)) + 'RESULTS_JSON: {"test_f1_proposed": 0.82, "test_f1_baseline": 0.5}'
+    ok = ExecutionResult(status=ExecutionStatus.SUCCESS, stdout=stdout)
+    code = "f1_score(y_test, pred, average='weighted')"
+    first = agent._problem(ok, code)
+    assert "average='weighted'" in first and "average='binary'" in first
+    second = agent._problem(ok, code)
+    assert "test_f1_baseline got exactly the same value in every seed" in second and "np.unique(y_pred)" in second
+    assert agent._problem(ok, code) is None  # each asked once

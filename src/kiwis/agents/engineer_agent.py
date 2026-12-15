@@ -51,6 +51,9 @@ Script requirements:
   for every seed and every method). Keep each repetition short: if time is tight use a smaller model or fewer epochs,
   never fewer than 3 seeds. Statistics over the seeds are computed by the system: do not compute p-values yourself.
 - At the end print exactly one line `RESULTS_JSON: {...}` with the mean of each metric over the seeds (flat JSON).
+- Classification metrics: for a binary target report F1/precision/recall of the positive (minority) class
+  (`average='binary'`, label 1 = fraud/attack/positive); for several classes use `average='macro'`. Never
+  `average='weighted'` or `'micro'`: on imbalanced data they mostly measure the majority class.
 - Do not plot or save figures: they are not used, and plotting code only makes the script longer.
 - Never invent numbers: every reported value must be computed by the script.
 
@@ -125,6 +128,8 @@ nothing else."""
         self._asked_for_distinct_methods = 0
         self._asked_for_seeds = False
         self._asked_for_sane_metrics = False
+        self._asked_for_class_metrics = False
+        self._asked_for_seeded_methods = False
         self._candidates = []
         plan = context.experiment_plan or {}
         metrics = [m.get("name") if isinstance(m, dict) else str(m) for m in (plan.get("metrics") or [])]
@@ -160,7 +165,7 @@ split, print the metrics, the SEED_RESULTS lines and the RESULTS_JSON line (no f
             good = (code, result, 1) if result.status.name == "SUCCESS" else None  # last run that worked
             while self._bug_count < self._max_debug_iterations:
                 asked = self._asked_flags()
-                problem = self._problem(result)
+                problem = self._problem(result, code)
                 if not problem:
                     break
                 attempts[-1]["problem"] = problem[-3000:]
@@ -215,7 +220,8 @@ split, print the metrics, the SEED_RESULTS lines and the RESULTS_JSON line (no f
         return result
 
     _ASKED = {"_asked_for_real_data": "real_data", "_asked_for_distinct_methods": "identical_methods",
-              "_asked_for_sane_metrics": "implausible_metrics", "_asked_for_seeds": "seeds"}
+              "_asked_for_sane_metrics": "implausible_metrics", "_asked_for_seeds": "seeds",
+              "_asked_for_class_metrics": "majority_average", "_asked_for_seeded_methods": "constant_method"}
 
     def _asked_flags(self) -> dict:
         return {flag: getattr(self, flag, False) for flag in self._ASKED}
@@ -314,7 +320,7 @@ split, print the metrics, the SEED_RESULTS lines and the RESULTS_JSON line (no f
                 best = c
         return best
 
-    def _problem(self, result) -> str | None:
+    def _problem(self, result, code: str = "") -> str | None:
         """What still has to be fixed: an error, or (with internet) a download that failed so the script fell back
         to synthetic data. None when the run is good."""
         if result.status.name != "SUCCESS":
@@ -334,7 +340,32 @@ split, print the metrics, the SEED_RESULTS lines and the RESULTS_JSON line (no f
             return ("The script ran on synthetic data, but internet access IS available. Use a real public dataset: the "
                     "one in the plan or the closest public equivalent for this hypothesis (keep the synthetic fallback "
                     "only for a failed download).")
-        return self._identical_problem(result) or self._implausible_problem(result) or self._seeds_problem(result)
+        return (self._identical_problem(result) or self._implausible_problem(result) or self._seeds_problem(result)
+                or self._averaging_problem(code) or self._constant_method_problem(result))
+
+    def _averaging_problem(self, code: str) -> str | None:
+        """Once: F1/precision/recall averaged with 'weighted' or 'micro' (see ``majority_averages``)."""
+        found = majority_averages(code)
+        if self._asked_for_class_metrics or not found:
+            return None
+        self._asked_for_class_metrics = True
+        return (f"The script ran, but it averages classification metrics with {', '.join(found)}. On imbalanced data "
+                "these mostly measure the majority class: a model that never predicts the positive class still gets "
+                "a weighted F1 close to 1. For a binary target use the default average='binary' with label 1 = the "
+                "positive/minority class (fraud, attack, ...); for several classes use average='macro'. Keep the "
+                "metric names, SEED_RESULTS and RESULTS_JSON.")
+
+    def _constant_method_problem(self, result) -> str | None:
+        """Once: a method got exactly the same value in every seed while the others vary (see ``constant_methods``)."""
+        names = constant_methods(parse_seed_results(result.stdout))
+        if self._asked_for_seeded_methods or not names:
+            return None
+        self._asked_for_seeded_methods = True
+        return (f"The script ran, but {', '.join(names)} got exactly the same value in every seed while the other "
+                "results vary with the seed. Either that method ignores the seed (it uses random_state=0 or a split "
+                "made outside the seed loop: pass random_state=seed and use the split of the current seed), or it "
+                "predicts the same class for every sample (check np.unique(y_pred)): a method that always predicts "
+                "the majority class is broken, fix it. Keep the metric names, SEED_RESULTS and RESULTS_JSON.")
 
     def _implausible_problem(self, result) -> str | None:
         """Once: metric values that point to a bug rather than a result (see ``implausible_metrics``)."""
@@ -572,6 +603,27 @@ _ERROR_HINTS = [
 def parse_run_metrics(stdout: str) -> tuple[dict, list, dict]:
     """``(metrics, per-seed runs, stats)`` of a finished script run, exactly as the engineer records them."""
     return EngineerAgent()._final_metrics(stdout)
+
+
+_MAJORITY_AVERAGE = re.compile(r"\b(?:(?:f1|precision|recall|fbeta)_score|precision_recall_fscore_support)\s*\([^()]*(?:\([^()]*\)[^()]*)*"
+                               r"average\s*=\s*['\"](weighted|micro)['\"]")
+
+
+def majority_averages(code: str) -> list[str]:
+    """The averages ``'weighted'`` / ``'micro'`` that the script passes to f1/precision/recall: on imbalanced data they
+    are dominated by the majority class (fraud run: a baseline that always predicted "no fraud" got weighted F1
+    0.997)."""
+    return sorted({f"average='{m}'" for m in _MAJORITY_AVERAGE.findall(code or "")})
+
+
+def constant_methods(runs: list[dict]) -> list[str]:
+    """Metrics with exactly the same value in every seed while other metrics vary: that method ignores the seed or
+    predicts a constant. [] when nothing varies (then the seeds check applies) or with fewer than MIN_SEEDS runs."""
+    from .statistics import MIN_SEEDS, constant, seeds_vary
+    if len(runs) < MIN_SEEDS or not seeds_vary(runs):
+        return []
+    names = list(dict.fromkeys(k for r in runs for k in r))
+    return [n for n in names if sum(n in r for r in runs) >= MIN_SEEDS and constant([r[n] for r in runs if n in r])]
 
 
 def implausible_metrics(metrics: dict) -> list[str]:
